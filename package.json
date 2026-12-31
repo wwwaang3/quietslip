@@ -12,7 +12,9 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "test:contracts": "npm --prefix hardhat test",
+    "rpc:refresh": "node scripts/refresh-rpc-snapshot.mjs"
   },
   "dependencies": {
     "@anomaorg/anoma-app-sdk": "^2.0.1",

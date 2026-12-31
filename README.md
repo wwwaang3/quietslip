@@ -21,8 +21,26 @@ QuietSlip lets BNB Smart Chain (`chainId: 56`) DAOs, merchants, and grant collec
   - Rejects unauthorized viewing keys and tampered ciphertexts via AES-GCM authentication.
 - **BscScan Leakage Simulator (`src/core/privacySimulator.mjs`)**:
   - Quantifies Public BNB Chain BEP-20 exposure vs AnomaPay Shielded Pool across 3 workflows (`DAO Contractor Payroll (8)`, `OTC Supplier Invoice`, `Creator & Grant Split (4)`) and 4 privacy dimensions.
+- **Companion Solidity Contract (`contracts/QuietSlipIntentEscrow.sol`)**:
+  - Commitment-based shielded invoice & batch payroll escrow companion contract (`Solidity ^0.8.24`, OpenZeppelin `EIP712`, `ECDSA`, `MerkleProof`, `SafeERC20`, `ReentrancyGuard`).
+  - Zero plaintext invoice line items, names, roles, memos, or PayAddress strings on-chain — only `bytes32` commitments (`invoiceCommitment`, `payrollRoot`, `labelRef`, `resourceCommitment`, `nullifier`, `auditorViewKeyHash`, `receiptDigest`).
+  - Supports full single-fill settlement, progressive partial fills, atomic `settleBatch()`, EIP-712 maker-signed relayer intents with per-maker nonce replay resistance, global AnomaPay-style double-nullifier protection, maker-only expiry clawback, and domain-bound selective auditor view-key hash verification matching `src/core/escrowIntent.mjs` bit-for-bit.
+  - Verified strictly in an isolated local **Hardhat 3** workspace (`hardhat/`, **14/14 tests passing**, keeping Vite builds clean and green).
+- **Live Read-Only BSC Telemetry (`telemetry/bsc-rpc-snapshot.json`, `src/core/bscTelemetry.mjs`)**:
+  - Verified read-only JSON-RPC checks (`eth_chainId`, `eth_blockNumber`, `eth_gasPrice`, `eth_getCode`) against BSC Mainnet (`chainId: 56`) and BSC Testnet (`chainId: 97`) — **$0.00 real wallet spend, zero mainnet/testnet deployments**.
 - **Interactive Studio UI + Node >= 22 CLI (`cli/quietslip.mjs`)**:
   - Responsive Light Editorial Fintech Atelier web interface built with Vite into static `docs/` (`docs/assets/index_bg-Weirz-tA.wasm`).
+
+---
+
+## Live Read-Only BSC RPC Snapshot (`$0.00` Spend)
+
+Refreshed on `2026-12-31T11:30:53.788Z` via `npm run rpc:refresh` (read-only public RPCs only — zero private keys, zero transactions, zero deployments):
+
+| Network | Chain ID | Endpoint | Head Block | Gas Price | Verified Mainnet BEP-20 Bytecode |
+|---|---:|---|---:|---:|---|
+| BSC Mainnet | `56` (`0x38`) | `https://bsc-dataseed.binance.org` | `142,551,930` | `0.0500 gwei` | USDT `4,413 B` · USDC `1,596 B` · WBNB `3,124 B` |
+| BSC Testnet | `97` (`0x61`) | `https://bsc-testnet-rpc.publicnode.com` | `151,677,241` | `0.1000 gwei` | Read-only chain check |
 
 ---
 
@@ -33,23 +51,37 @@ quietslip/
 ├── index.html                   # OpenGraph/Twitter meta + Studio root
 ├── vite.config.js               # base: './', optimizeDeps exclude arm-bindings, outDir: 'docs'
 ├── public/.nojekyll             # Preserves static asset serving on GitHub Pages
+├── contracts/
+│   ├── QuietSlipIntentEscrow.sol # Companion EIP-712 + nullifier + Merkle partial-fill escrow
+│   └── mocks/MockBEP20.sol       # Local test-only 18-decimal BEP-20 mock
+├── hardhat/
+│   ├── hardhat.config.js         # Isolated Hardhat 3 config (zero Vite interference)
+│   ├── sync-contracts.mjs        # Copies canonical contracts/ into gitignored hardhat/contracts/
+│   └── test/QuietSlipIntentEscrow.test.mjs # 14 local Hardhat unit tests
 ├── src/
-│   ├── app.mjs                  # 4-tab interactive Studio UI
+│   ├── app.mjs                  # 4-tab interactive Studio UI + Companion & BSC RPC cards
 │   ├── styles.css               # Light Editorial Fintech Atelier theme (375px-1280px responsive)
 │   ├── qr.mjs                   # Pure-JS ISO 18004 QR SVG encoder (V1-V20)
 │   └── core/
 │       ├── anomaVault.mjs       # initSdk, IKM/random vaults, 135B PayAddress codec & telemetry
 │       ├── invoicePayroll.mjs   # BNB token registry, selectUTXOs, ARM digests, WBNB unwrap, #pay= links
 │       ├── auditReceipts.mjs    # QSLIP-v1 AES-GCM encryptJson/decryptJson + SHA-256 binding
+│       ├── escrowIntent.mjs     # EIP-712 types, double-hashed fill leaves, sorted Merkle tree
+│       ├── bscTelemetry.mjs     # Read-only BSC Mainnet/Testnet snapshot + browser RPC probe
 │       ├── privacySimulator.mjs # Public BscScan vs AnomaPay exposure simulator
 │       └── presets.mjs          # Deterministic DAO, OTC & Creator presets
+├── scripts/
+│   ├── refresh-rpc-snapshot.mjs # Refreshes telemetry/bsc-rpc-snapshot.json (read-only)
+│   └── verify-headless.mjs      # Headless Chrome 1280x720 console & overflow check
+├── telemetry/
+│   └── bsc-rpc-snapshot.json    # Verified read-only BSC Mainnet (56) / Testnet (97) snapshot
 ├── cli/
 │   ├── nodeWasmShim.mjs         # Node >= 22 file:// WASM fetch shim
 │   └── quietslip.mjs            # CLI: keygen, decode, payroll, receipt-encrypt/decrypt, audit, --json
 ├── test/
-│   └── quietslip.test.mjs       # 24 automated tests via node --test
+│   └── quietslip.test.mjs       # 32 automated JS/WASM/CLI/edge-case tests via node --test
 ├── docs/                        # Vite production bundle + assets/*.wasm + media/
-├── media/                       # Verified 1280x720 screenshots + 74s narrated demo video
+├── media/                       # Verified 1280x720 JPEGs + 4.95 MB 74s demo MP4
 ├── PRIVACY_DESIGN.md            # Threat model, PRF hierarchy & ARM cryptographic flow
 └── LICENSE                      # MIT
 ```
@@ -58,20 +90,22 @@ quietslip/
 
 ## Quickstart
 
-### Install & Run Tests
+### Install & Run All Automated Tests
 
 ```bash
 npm install
-npm test
+npm test                  # 32/32 JS, ARM Rust-WASM, edge-case & CLI tests
+
+npm --prefix hardhat install
+npm run test:contracts    # 14/14 local Hardhat 3 tests ($0.00 spend)
 ```
 
-All 24 tests in `test/quietslip.test.mjs` execute real `@anomaorg/anoma-app-sdk@2.0.1` + `@anomaorg/arm-bindings@2.0.0` Rust-WASM primitives and CLI commands.
-
-### Build & Preview Studio
+### Build, Refresh Telemetry & Preview Studio
 
 ```bash
-npm run build   # Outputs static bundle + .wasm into docs/
-npm run dev     # Starts local Vite dev server
+npm run rpc:refresh       # Optional: refresh read-only BSC Mainnet/Testnet snapshot
+npm run build             # Outputs static bundle + .wasm into docs/
+npm run dev               # Starts local Vite dev server
 ```
 
 ### CLI Usage (Node >= 22)
@@ -87,9 +121,11 @@ node cli/quietslip.mjs audit --preset dao
 
 ---
 
-## Architecture Disclosure
+## Honest Execution & Testing Disclosure
 
-All keyring derivation, 135-byte PayAddress codecs, UTXO coin selection, GenericCall builders, ARM WASM resource commitments, and AES-GCM selective disclosure execute client-side using `@anomaorg/anoma-app-sdk@2.0.1` and `@anomaorg/arm-bindings@2.0.0`. On-chain BNB Smart Chain settlement routes through AnomaPay's `ERC20Forwarder`, `GenericCallForwarder`, and `ProtocolAdapter` contracts; this repository contains zero fabricated transaction hashes.
+- **Client-Side Cryptography (`32/32` passing)**: All keyring derivation, 135-byte PayAddress codecs, UTXO coin selection, GenericCall builders, ARM WASM resource commitments, Merkle proof helpers, and AES-GCM selective disclosure run genuinely client-side using `@anomaorg/anoma-app-sdk@2.0.1` and `@anomaorg/arm-bindings@2.0.0`.
+- **Companion Smart Contract (`14/14` passing, Local Hardhat Only)**: `contracts/QuietSlipIntentEscrow.sol` is compiled with `solc 0.8.28` and tested exclusively on a local in-memory Hardhat 3 EVM network. **Zero mainnet or testnet deployments were broadcast.**
+- **Live Network Checks (`$0.00` Spend)**: BSC Mainnet (`chainId: 56`) and Testnet (`chainId: 97`) checks are strictly read-only (`eth_chainId`, `eth_blockNumber`, `eth_gasPrice`, `eth_getCode`). No live wallet funds were spent, and this repository contains zero fabricated transaction hashes.
 
 ## License
 

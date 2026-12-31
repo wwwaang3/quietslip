@@ -25,9 +25,17 @@ import {
   createSampleInventoryNotes,
   decodeInvoiceHash,
   encodeInvoiceHash,
+  formatTokenDisplay,
   parseTokenAmount,
   planShieldedPayroll,
 } from '../src/core/invoicePayroll.mjs';
+import {
+  AUDITOR_VIEW_KEY_DOMAIN,
+  buildSortedMerkleTree,
+  computeAuditorViewKeyHash,
+  computeFillLeaf,
+} from '../src/core/escrowIntent.mjs';
+import { BSC_RPC_SNAPSHOT } from '../src/core/bscTelemetry.mjs';
 import {
   AUDIT_SLIP_PREFIX,
   createEncryptedAuditReceipt,
@@ -478,4 +486,167 @@ test('24. CLI smoke execution (keygen, decode, payroll, receipt-encrypt/decrypt,
   assert.equal(audit.conservationValid, true);
   assert.equal(audit.receiptDigestMatches, true);
   assert.equal(audit.telemetry.sdkInitialized, true);
+});
+
+test('25. parseTokenAmount() and formatTokenDisplay() handle dust, whitespace, institutional sums, and invalid inputs', () => {
+  assert.equal(parseTokenAmount('  0.000000000000000001  ', 18), 1n);
+  assert.equal(parseTokenAmount('1000000', 18), 1000000n * 10n ** 18n);
+  assert.equal(parseTokenAmount(42n, 18), 42n);
+  assert.throws(() => parseTokenAmount('-5', 18), /Invalid token amount/i);
+  assert.throws(() => parseTokenAmount('abc', 18), /Invalid token amount/i);
+  assert.throws(() => parseTokenAmount('', 18), /Invalid token amount/i);
+
+  const dust = formatTokenDisplay(1n, 18, 2);
+  assert.equal(dust.raw, 1n);
+  assert.equal(dust.exactDecimal, '0.000000000000000001');
+
+  const big = formatTokenDisplay(125000n * 10n ** 18n, 18, 2);
+  assert.equal(big.exactDecimal, '125000');
+  assert.ok(big.formatted.includes('125,000'));
+});
+
+test('26. encodeInvoiceHash / decodeInvoiceHash validates schemas and supports pay= prefix and malformed rejection', async () => {
+  const vault = await createDeterministicVault('hash-edge-vault', 'salt-1');
+  const hash = encodeInvoiceHash({
+    invoiceId: 'INV-EDGE-01',
+    merchantName: 'Edge Supplier',
+    payAddress: vault.payAddress,
+    tokenSymbol: 'USDC',
+    amount: '99.123456',
+    memo: 'Net-15 confidential retainer',
+    dueDate: '2027-01-15',
+  });
+  const withoutHash = hash.slice(1); // pay=...
+  const decoded = decodeInvoiceHash(withoutHash);
+  assert.equal(decoded.invoiceId, 'INV-EDGE-01');
+  assert.equal(decoded.dueDate, '2027-01-15');
+
+  assert.throws(() => encodeInvoiceHash({
+    invoiceId: 'BAD-ADDR',
+    merchantName: 'Bad',
+    payAddress: 'invalid-address',
+    tokenSymbol: 'USDT',
+    amount: '10',
+  }));
+  assert.throws(() => encodeInvoiceHash({
+    invoiceId: 'BAD-AMT',
+    merchantName: 'Bad',
+    payAddress: vault.payAddress,
+    tokenSymbol: 'USDT',
+    amount: '-10',
+  }));
+  assert.throws(() => decodeInvoiceHash(''));
+});
+
+test('27. createEncryptedAuditReceipt / decryptAuditReceipt rejects malformed slips and bad key lengths', async () => {
+  const badKey = new Uint8Array(16).fill(1);
+  await assert.rejects(() => decryptAuditReceipt(badKey, 'QSLIP-v1:0xabcd'), /32-byte Uint8Array/i);
+
+  const vault = await createDeterministicVault('malformed-slip', 'salt-1');
+  await assert.rejects(
+    () => decryptAuditReceipt(vault.keyring.storageKey, 'QSLIP-v1:not-hex!!'),
+    /Malformed QSLIP-v1/i,
+  );
+  await assert.rejects(
+    () => decryptAuditReceipt(vault.keyring.storageKey, '0xdeadbeef'),
+    /decryption failed/i,
+  );
+});
+
+test('28. planShieldedPayroll() rejects empty inputs, zero-value notes, and bad WBNB unwrap address', async () => {
+  const vault = await createDeterministicVault('edge-payroll', 'salt-1');
+  const notes = createSampleInventoryNotes('WBNB');
+
+  await assert.rejects(
+    () => planShieldedPayroll({ inventoryNotes: notes, recipients: [], tokenSymbol: 'WBNB', treasuryPayAddress: vault.payAddress }),
+    /At least one recipient/i,
+  );
+  await assert.rejects(
+    () => planShieldedPayroll({ inventoryNotes: [], recipients: [{ name: 'A', payAddress: vault.payAddress, amount: '1' }], tokenSymbol: 'WBNB', treasuryPayAddress: vault.payAddress }),
+    /At least one shielded UTXO note/i,
+  );
+  await assert.rejects(
+    () => planShieldedPayroll({ inventoryNotes: [{ id: 'z', quantity: 0n }], recipients: [{ name: 'A', payAddress: vault.payAddress, amount: '1' }], tokenSymbol: 'WBNB', treasuryPayAddress: vault.payAddress }),
+    /positive quantity/i,
+  );
+  await assert.rejects(
+    () => planShieldedPayroll({
+      inventoryNotes: notes,
+      recipients: [{ name: 'A', payAddress: vault.payAddress, amount: '1' }],
+      tokenSymbol: 'WBNB',
+      treasuryPayAddress: vault.payAddress,
+      unwrapWbnbToEvmReceiver: '0xBAD_EVM',
+    }),
+    /Invalid EVM receiver address/i,
+  );
+});
+
+test('29. planShieldedPayroll() achieves exact conservation on USDC with multi-recipient split', async () => {
+  const treasury = await createDeterministicVault('usdc-treasury', 'salt-1');
+  const r1 = await createDeterministicVault('usdc-r1', 'salt-1');
+  const r2 = await createDeterministicVault('usdc-r2', 'salt-1');
+  const plan = await planShieldedPayroll({
+    inventoryNotes: createSampleInventoryNotes('USDC'),
+    recipients: [
+      { name: 'R1', payAddress: r1.payAddress, amount: '10000' },
+      { name: 'R2', payAddress: r2.payAddress, amount: '5000' },
+    ],
+    tokenSymbol: 'USDC',
+    treasuryPayAddress: treasury.payAddress,
+  });
+  assert.equal(plan.conservationValid, true);
+  assert.equal(plan.changeAmount, 0n);
+  assert.equal(plan.selectedTotal, parseTokenAmount('15000', 18));
+});
+
+test('30. createDeterministicVault() and restoreVaultFromJson() enforce input schema validation', async () => {
+  await assert.rejects(() => createDeterministicVault('   ', 'salt-1'));
+  await assert.rejects(() => createDeterministicVault('seed-ok', '   '));
+  await assert.rejects(() => restoreVaultFromJson({ storageKey: '0x1234' }));
+});
+
+test('31. escrowIntent helpers produce deterministic sorted Merkle proofs and domain-separated auditor view-key hashes', () => {
+  assert.match(AUDITOR_VIEW_KEY_DOMAIN, /^0x[0-9a-f]{64}$/);
+  const invA = `0x${'11'.repeat(32)}`;
+  const invB = `0x${'22'.repeat(32)}`;
+  const label = `0x${'33'.repeat(32)}`;
+  const viewKey = `0x${'44'.repeat(32)}`;
+
+  const hA = computeAuditorViewKeyHash(invA, viewKey);
+  const hB = computeAuditorViewKeyHash(invB, viewKey);
+  assert.notEqual(hA, hB); // domain-bound to invoiceCommitment
+
+  const leaves = [0, 1, 2].map((i) =>
+    computeFillLeaf({
+      invoiceCommitment: invA,
+      labelRef: label,
+      receiver: '0x71C7656EC7ab88b098defB751B7401B5f6d8976F',
+      fillAmount: BigInt(i + 1) * 10n ** 18n,
+      nullifier: `0x${String(i + 5).repeat(64)}`,
+      resourceCommitment: `0x${String(i + 6).repeat(64)}`,
+    }),
+  );
+  const tree = buildSortedMerkleTree(leaves);
+  assert.match(tree.root, /^0x[0-9a-f]{64}$/);
+  assert.equal(tree.getProof(0).length, 2);
+  assert.equal(tree.getProof(2).length, 1);
+  assert.throws(() => tree.getProof(9), /out of range/i);
+  assert.throws(() => buildSortedMerkleTree([]), /At least one leaf/i);
+});
+
+test('32. BSC read-only RPC snapshot verifies Mainnet (56), Testnet (97), and canonical BEP-20 bytecode', () => {
+  assert.equal(BSC_RPC_SNAPSHOT.mode, 'read-only-live-rpc');
+  assert.equal(BSC_RPC_SNAPSHOT.walletSpendUsd, '0.00');
+  assert.equal(BSC_RPC_SNAPSHOT.mainnet.chainId, 56);
+  assert.equal(BSC_RPC_SNAPSHOT.mainnet.chainIdHex, '0x38');
+  assert.ok(BSC_RPC_SNAPSHOT.mainnet.blockNumber > 100000000);
+  assert.ok(BigInt(BSC_RPC_SNAPSHOT.mainnet.gasPriceWei) > 0n);
+  assert.ok(BSC_RPC_SNAPSHOT.mainnet.verifiedTokenContracts.USDT.bytecodeBytes > 0);
+  assert.ok(BSC_RPC_SNAPSHOT.mainnet.verifiedTokenContracts.USDC.bytecodeBytes > 0);
+  assert.ok(BSC_RPC_SNAPSHOT.mainnet.verifiedTokenContracts.WBNB.bytecodeBytes > 0);
+
+  assert.equal(BSC_RPC_SNAPSHOT.testnet.chainId, 97);
+  assert.equal(BSC_RPC_SNAPSHOT.testnet.chainIdHex, '0x61');
+  assert.ok(BSC_RPC_SNAPSHOT.testnet.blockNumber > 100000000);
+  assert.ok(BigInt(BSC_RPC_SNAPSHOT.testnet.gasPriceWei) > 0n);
 });

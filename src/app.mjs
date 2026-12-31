@@ -37,6 +37,12 @@ import {
   listPrivacyScenarios,
   simulatePrivacyScenario,
 } from './core/privacySimulator.mjs';
+import {
+  BSC_MAINNET_ENDPOINTS,
+  BSC_RPC_SNAPSHOT,
+  BSC_TESTNET_ENDPOINTS,
+  probeReadOnlyBscNetwork,
+} from './core/bscTelemetry.mjs';
 import { renderQrSvg } from './qr.mjs';
 
 function escapeHtml(str) {
@@ -97,13 +103,16 @@ const state = {
   simScenarioId: 'dao',
   simResult: null,
 
-  // Tab 4: ARM WASM Playground
+  // Tab 4: ARM WASM Playground & Live Read-Only BSC Telemetry
   armForwarder: DEFAULT_ERC20_FORWARDER,
   armTokenAddress: BNB_TOKEN_REGISTRY.USDT.address,
   armPayAddress: '',
   armQuantity: '2500',
   armPlaygroundResult: null,
   armPlaygroundError: null,
+  bscSnapshot: BSC_RPC_SNAPSHOT,
+  bscProbeLoading: false,
+  bscProbeError: null,
 };
 
 const appRoot = document.getElementById('app');
@@ -320,7 +329,7 @@ function renderHeader() {
     </header>
     <div class="disclosure-banner">
       <div>
-        <strong>Client-Side Cryptographic Execution:</strong> All 5-domain keyring PRF derivation, 135-byte PayAddress codecs, UTXO coin selection, GenericCall builders, and AES-GCM selective disclosure run locally via <code>@anomaorg/anoma-app-sdk@2.0.1</code> + <code>@anomaorg/arm-bindings@2.0.0</code> Rust-WASM. On-chain settlement routes through AnomaPay’s BNB Chain ERC20Forwarder &amp; Protocol Adapter (zero fabricated tx hashes).
+        <strong>Client-Side Cryptographic Execution &amp; Companion Contract:</strong> All 5-domain keyring PRF derivation, 135-byte PayAddress codecs, UTXO coin selection, GenericCall builders, and AES-GCM selective disclosure run locally via <code>@anomaorg/anoma-app-sdk@2.0.1</code> + <code>@anomaorg/arm-bindings@2.0.0</code> Rust-WASM. Companion <code>contracts/QuietSlipIntentEscrow.sol</code> is verified on local Hardhat EVM alongside read-only BSC Mainnet/Testnet RPC checks (<strong>$0.00 live spend</strong>, zero fabricated tx hashes).
       </div>
     </div>
     ${renderImportedInvoiceBanner()}
@@ -577,6 +586,7 @@ function renderVaultTab() {
           </table>
         </div>
       </div>
+
     </section>
   `;
 }
@@ -829,6 +839,7 @@ function renderPayrollTab() {
           }
         </div>
       </div>
+
     </section>
   `;
 }
@@ -943,6 +954,7 @@ function renderSimulatorTab() {
             .join('')}
         </div>
       </div>
+
     </section>
   `;
 }
@@ -950,6 +962,9 @@ function renderSimulatorTab() {
 function renderInspectorTab() {
   const tel = state.telemetry;
   const pg = state.armPlaygroundResult;
+  const snap = state.bscSnapshot;
+  const mainNet = snap?.mainnet;
+  const testNet = snap?.testnet;
 
   return `
     <section class="panel stack" id="panel-inspector">
@@ -1051,6 +1066,60 @@ node cli/quietslip.mjs audit --preset dao</div>
                 </div>`
               : ''
           }
+        </div>
+      </div>
+
+      <div class="grid-equal">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title" style="font-size:15.5px;">Companion: <code>QuietSlipIntentEscrow.sol</code></h2>
+              <p class="card-subtitle">Isolated Hardhat 3 runner (<code>hardhat/</code>) · local tests only, zero live deploys.</p>
+            </div>
+            <span class="pill pill-verified">Zero Plaintext ABI</span>
+          </div>
+          <div class="mono-box" style="word-break: normal; overflow-wrap: anywhere;">
+            <div><strong>Path:</strong> contracts/QuietSlipIntentEscrow.sol (Solidity ^0.8.24)</div>
+            <div style="margin-top:4px;"><strong>Auth &amp; Replay:</strong> EIP-712 PayrollIntent + ECDSA + per-maker nonce</div>
+            <div style="margin-top:4px;"><strong>Settlement:</strong> Global nullifiers + OZ MerkleProof partial fills + settleBatch()</div>
+            <div style="margin-top:4px;"><strong>Recovery &amp; Audit:</strong> Expiry clawback + auditorViewKeyHash &amp; QSLIP-v1 digest</div>
+          </div>
+          <div class="mono-box" style="margin-top: 8px;">npm run test:contracts &nbsp;# 14/14 local Hardhat 3 tests ($0.00 spend)</div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Read-Only BSC Live RPC Telemetry</h2>
+              <p class="card-subtitle">Chain ID, head block &amp; gas checks (zero wallet keys, $0.00 spend).</p>
+            </div>
+            <button type="button" class="btn btn-sm" data-action="probe-bsc-rpc" ${state.bscProbeLoading ? 'disabled' : ''}>
+              ${state.bscProbeLoading ? 'Probing...' : 'Refresh Live RPC'}
+            </button>
+          </div>
+          ${
+            state.bscProbeError
+              ? `<div class="alert alert-err" style="margin-bottom:8px;">Live browser probe fallback: ${escapeHtml(state.bscProbeError)}</div>`
+              : ''
+          }
+          <div class="grid-4" style="grid-template-columns: repeat(2, minmax(0, 1fr));">
+            <div class="kpi-card">
+              <div class="kpi-label">BSC Mainnet (chainId ${mainNet?.chainId ?? 56})</div>
+              <div class="kpi-value" style="font-size:16px;">#${Number(mainNet?.blockNumber || 0).toLocaleString('en-US')}</div>
+              <div class="small-note">${escapeHtml(mainNet?.gasPriceGwei || '—')} gwei · ${escapeHtml(mainNet?.chainIdHex || '0x38')}</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">BSC Testnet (chainId ${testNet?.chainId ?? 97})</div>
+              <div class="kpi-value emerald" style="font-size:16px;">#${Number(testNet?.blockNumber || 0).toLocaleString('en-US')}</div>
+              <div class="small-note">${escapeHtml(testNet?.gasPriceGwei || '—')} gwei · ${escapeHtml(testNet?.chainIdHex || '0x61')}</div>
+            </div>
+          </div>
+          <div class="small-note" style="margin-top:8px;">
+            Snapshot UTC: <code>${escapeHtml(snap?.capturedAt || '')}</code> · Mainnet BEP-20 bytecode verified:
+            USDT ${mainNet?.verifiedTokenContracts?.USDT?.bytecodeBytes ?? 4413}B ·
+            USDC ${mainNet?.verifiedTokenContracts?.USDC?.bytecodeBytes ?? 1596}B ·
+            WBNB ${mainNet?.verifiedTokenContracts?.WBNB?.bytecodeBytes ?? 3124}B
+          </div>
         </div>
       </div>
     </section>
@@ -1262,6 +1331,35 @@ appRoot.addEventListener('click', async (event) => {
       runArmWasmPlayground();
       render();
       break;
+    case 'probe-bsc-rpc': {
+      state.bscProbeLoading = true;
+      state.bscProbeError = null;
+      render();
+      try {
+        const [mainnetLive, testnetLive] = await Promise.all([
+          probeReadOnlyBscNetwork('bsc-mainnet', BSC_MAINNET_ENDPOINTS),
+          probeReadOnlyBscNetwork('bsc-testnet', BSC_TESTNET_ENDPOINTS),
+        ]);
+        state.bscSnapshot = {
+          ...state.bscSnapshot,
+          capturedAt: mainnetLive.capturedAt,
+          mainnet: {
+            ...state.bscSnapshot.mainnet,
+            ...mainnetLive,
+          },
+          testnet: {
+            ...state.bscSnapshot.testnet,
+            ...testnetLive,
+          },
+        };
+      } catch (err) {
+        state.bscProbeError = err instanceof Error ? err.message : String(err);
+      } finally {
+        state.bscProbeLoading = false;
+        render();
+      }
+      break;
+    }
     default:
       break;
   }

@@ -42,6 +42,15 @@ QuietSlip runs the real AnomaPay TypeScript SDK and compiled Rust-WASM Anoma Res
 2. Encrypts the full BigInt-preserving receipt JSON with the vault's 256-bit `storageKey` via SDK `encryptJson` (HKDF-SHA256 + AES-256-GCM) into `QSLIP-v1:<ciphertextHex>`.
 3. Decryption via `decryptAuditReceipt` uses `decryptJson` + `buildBigIntReviver`, automatically rejecting any wrong viewing key or tampered ciphertext via AES-GCM tag verification, and re-verifies the SHA-256 digest.
 
-## 3. Honest Execution Boundary
+## 3. Companion Contract (`contracts/QuietSlipIntentEscrow.sol`)
 
-All key derivation, PayAddress encoding/decoding, UTXO coin selection, GenericCall encoding, ARM WASM resource commitments, and AES-GCM receipt sealing run genuinely client-side in Node >= 22 and Chromium. On-chain settlement in production routes through AnomaPay's BNB Chain `ERC20Forwarder`, `GenericCallForwarder`, and `ProtocolAdapter` contracts; QuietSlip does not broadcast live mainnet transactions or fabricate transaction hashes.
+Alongside the client-side ARM WASM studio, QuietSlip ships a commitment-only Solidity companion contract (`Solidity ^0.8.24`, OpenZeppelin v5) tested strictly on an isolated local Hardhat 3 EVM (`hardhat/`):
+
+- **Zero Plaintext On-Chain**: No merchant names, contractor labels, invoice memos, line items, or Base58 PayAddress strings exist in contract storage, function parameters, or events (only OpenZeppelin's standard EIP-5267 `eip712Domain()` metadata returns static name/version strings).
+- **EIP-712 Maker Intents & Replay Protection**: Treasuries sign typed `PayrollIntent` structs (`invoiceCommitment`, `payrollRoot`, `auditorViewKeyHash`, `labelRef`, `totalAmount`, `maxFills`, `expiry`, `nonce`) verified via `ECDSA.recover`, enabling gasless relayer submission while locking exact `SafeERC20` balance deltas and burning `usedNonces[maker][nonce]`.
+- **AnomaPay-Style Nullifiers & Partial-Fill Merkle Proofs**: Each fill verifies a double-hashed leaf `keccak256(bytes.concat(keccak256(abi.encode(invoiceCommitment, labelRef, receiver, fillAmount, nullifier, resourceCommitment))))` against `payrollRoot` using `MerkleProof.verify`, and globally burns `nullifierSpent[nullifier]` across all escrows.
+- **Expiry Clawback & Selective Auditor Disclosure**: Unfilled principal can be reclaimed solely by `escrow.maker` strictly after `expiry`. Auditors verify viewing-key ownership via domain-separated `keccak256(abi.encode(AUDITOR_VIEW_KEY_DOMAIN, invoiceCommitment, viewKeyDigest))` and confirm `QSLIP-v1` SHA-256 `receiptDigest` binding without exposing plaintext keys.
+
+## 4. Honest Execution Boundary
+
+All key derivation, PayAddress encoding/decoding, UTXO coin selection, GenericCall encoding, ARM WASM resource commitments, Merkle proof helpers, and AES-GCM receipt sealing run genuinely client-side in Node >= 22 and Chromium. `QuietSlipIntentEscrow.sol` is validated on local Hardhat (`14/14` tests) and paired with read-only BSC Mainnet (`56`) / Testnet (`97`) RPC checks (`$0.00` live wallet spend; zero mainnet/testnet deployments; zero fabricated transaction hashes).

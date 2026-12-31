@@ -5,3 +5,8 @@ node_modules/
 .env.*
 dist/
 coverage/
+hardhat/node_modules/
+hardhat/artifacts/
+hardhat/cache/
+hardhat/types/
+hardhat/contracts/
