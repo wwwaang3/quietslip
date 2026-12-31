@@ -69,9 +69,20 @@ Usage:
 `);
 }
 
+function requireStringFlag(flags, key) {
+  if (!Object.hasOwn(flags, key)) return undefined;
+  const val = flags[key];
+  if (typeof val !== 'string' || val.trim().length === 0) {
+    throw new Error(`Flag --${key} requires a non-empty value`);
+  }
+  return val;
+}
+
 async function runKeygen(flags) {
-  const vault = flags.seed
-    ? await createDeterministicVault(String(flags.seed), String(flags.salt || 'quietslip-bnb-v1'))
+  const seed = requireStringFlag(flags, 'seed');
+  const salt = requireStringFlag(flags, 'salt') ?? 'quietslip-bnb-v1';
+  const vault = seed !== undefined
+    ? await createDeterministicVault(seed, salt)
     : await createRandomVault();
 
   const payload = {
@@ -99,8 +110,8 @@ async function runKeygen(flags) {
 
 async function runDecode(args, flags) {
   await ensureAnomaSdk();
-  const target = args[0] || flags.address;
-  if (!target) {
+  const target = args[0] ?? requireStringFlag(flags, 'address');
+  if (!target || !String(target).trim()) {
     throw new Error('Missing PayAddress argument: quietslip decode <payAddress>');
   }
   const inspected = inspectPayAddress(target);
@@ -130,7 +141,7 @@ async function runDecode(args, flags) {
 }
 
 async function runPayroll(flags) {
-  const presetKey = String(flags.preset || 'dao');
+  const presetKey = requireStringFlag(flags, 'preset') ?? 'dao';
   const preset = await loadPayrollPreset(presetKey);
   const plan = await planShieldedPayroll({
     inventoryNotes: preset.inventoryNotes,
@@ -199,10 +210,12 @@ async function runPayroll(flags) {
 }
 
 async function runReceiptEncrypt(flags) {
-  const presetKey = String(flags.preset || 'dao');
+  const presetKey = requireStringFlag(flags, 'preset') ?? 'dao';
   const preset = await loadPayrollPreset(presetKey);
-  const vault = flags.seed
-    ? await createDeterministicVault(String(flags.seed), String(flags.salt || 'quietslip-bnb-v1'))
+  const seed = requireStringFlag(flags, 'seed');
+  const salt = requireStringFlag(flags, 'salt') ?? 'quietslip-bnb-v1';
+  const vault = seed !== undefined
+    ? await createDeterministicVault(seed, salt)
     : preset.treasuryVault;
 
   const plan = await planShieldedPayroll({
@@ -216,9 +229,9 @@ async function runReceiptEncrypt(flags) {
   const receiptBundle = await createEncryptedAuditReceipt({
     storageKey: vault.keyring.storageKey,
     payrollPlan: plan,
-    invoiceId: String(flags.invoice || preset.invoiceId),
-    issuerName: String(flags.issuer || preset.issuerName),
-    memo: String(flags.memo || preset.memo),
+    invoiceId: requireStringFlag(flags, 'invoice') ?? preset.invoiceId,
+    issuerName: requireStringFlag(flags, 'issuer') ?? preset.issuerName,
+    memo: Object.hasOwn(flags, 'memo') && typeof flags.memo === 'string' ? flags.memo : preset.memo,
   });
 
   printOutput(
@@ -242,22 +255,26 @@ async function runReceiptEncrypt(flags) {
 
 async function runReceiptDecrypt(flags) {
   await ensureAnomaSdk();
-  const slip = String(flags.slip || '').trim();
+  const slip = requireStringFlag(flags, 'slip')?.trim() || '';
   if (!slip) {
     throw new Error('Missing --slip <QSLIP-v1:...> argument');
   }
 
   let storageKey;
-  if (flags.key) {
-    storageKey = fromHex(String(flags.key));
-  } else if (flags.seed) {
-    const vault = await createDeterministicVault(
-      String(flags.seed),
-      String(flags.salt || 'quietslip-bnb-v1'),
-    );
+  const keyHex = requireStringFlag(flags, 'key');
+  const seed = requireStringFlag(flags, 'seed');
+  if (keyHex !== undefined) {
+    if (!/^0x[0-9a-fA-F]{64}$/.test(keyHex.trim())) {
+      throw new Error('Flag --key must be a 0x-prefixed 32-byte (64-hex-char) viewing key');
+    }
+    storageKey = fromHex(keyHex.trim());
+  } else if (seed !== undefined) {
+    const salt = requireStringFlag(flags, 'salt') ?? 'quietslip-bnb-v1';
+    const vault = await createDeterministicVault(seed, salt);
     storageKey = vault.keyring.storageKey;
   } else {
-    const preset = await loadPayrollPreset(String(flags.preset || 'dao'));
+    const presetKey = requireStringFlag(flags, 'preset') ?? 'dao';
+    const preset = await loadPayrollPreset(presetKey);
     storageKey = preset.treasuryVault.keyring.storageKey;
   }
 
@@ -273,7 +290,7 @@ async function runReceiptDecrypt(flags) {
 
 async function runAudit(flags) {
   const telemetry = await getArmWasmTelemetry();
-  const presetKey = String(flags.preset || 'dao');
+  const presetKey = requireStringFlag(flags, 'preset') ?? 'dao';
   const preset = await loadPayrollPreset(presetKey);
   const plan = await planShieldedPayroll({
     inventoryNotes: preset.inventoryNotes,
@@ -339,9 +356,13 @@ async function main() {
       await runAudit(flags);
       break;
     case 'help':
-    default:
+    case '--help':
+    case '-h':
       printHelp();
       break;
+    default:
+      printHelp();
+      throw new Error(`Unknown command "${command}"`);
   }
 }
 

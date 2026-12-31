@@ -221,6 +221,14 @@ async function applyPayrollPreset(presetKey) {
 
 function runArmWasmPlayground() {
   state.armPlaygroundError = null;
+  let labelDigest;
+  let authVk;
+  let valueDigest;
+  let logicDigest;
+  let nonceDigest;
+  let nkCmt;
+  let resource;
+  let commitment;
   try {
     if (!isAddress(state.armForwarder)) {
       throw new Error('Forwarder must be a valid 20-byte EVM address');
@@ -228,23 +236,34 @@ function runArmWasmPlayground() {
     if (!isAddress(state.armTokenAddress)) {
       throw new Error('Token contract must be a valid 20-byte EVM address');
     }
+    const zeroAddr = '0x0000000000000000000000000000000000000000';
+    const forwarder = getAddress(state.armForwarder);
+    const token = getAddress(state.armTokenAddress);
+    if (forwarder === zeroAddr || token === zeroAddr) {
+      throw new Error('Forwarder and token contract cannot be the zero address');
+    }
     if (!isValidPayAddress(state.armPayAddress)) {
       throw new Error('PayAddress must pass 135-byte Base58 + CRC32 validation');
     }
-    const quantityBigInt = parseUnits(String(state.armQuantity || '1').trim(), 18);
-    const forwarder = getAddress(state.armForwarder);
-    const token = getAddress(state.armTokenAddress);
+    const qtyStr = String(state.armQuantity || '').trim();
+    if (!/^\d+(\.\d{1,18})?$/.test(qtyStr)) {
+      throw new Error('Quantity must be a positive decimal with up to 18 decimals');
+    }
+    const quantityBigInt = parseUnits(qtyStr, 18);
+    if (quantityBigInt <= 0n) {
+      throw new Error('Quantity must be greater than zero');
+    }
     const pubKeys = decodePayAddress(state.armPayAddress.trim());
 
-    const labelDigest = calculateLabelRef(forwarder, token);
-    const authVk = new AuthorityVerifyingKey(pubKeys.authorityPublicKey);
-    const valueDigest = calculateValueRefFromAuth(authVk, toHex(pubKeys.encryptionPublicKey));
-    const logicDigest = Digest.fromHex(
+    labelDigest = calculateLabelRef(forwarder, token);
+    authVk = new AuthorityVerifyingKey(pubKeys.authorityPublicKey);
+    valueDigest = calculateValueRefFromAuth(authVk, toHex(pubKeys.encryptionPublicKey));
+    logicDigest = Digest.fromHex(
       normalizeHex('0xbc12323668c37c3d381ca798f11116f35fb1639d12239b29da7810df3985e7ad'),
     );
-    const nonceDigest = Digest.fromBytes(randomBytes());
-    const nkCmt = new NullifierKeyCommitment(pubKeys.nullifierKeyCommitment);
-    const resource = Resource.create(
+    nonceDigest = Digest.fromBytes(randomBytes());
+    nkCmt = new NullifierKeyCommitment(pubKeys.nullifierKeyCommitment);
+    resource = Resource.create(
       logicDigest,
       labelDigest,
       quantityBigInt,
@@ -253,39 +272,37 @@ function runArmWasmPlayground() {
       nonceDigest,
       nkCmt,
     );
-    const commitment = resource.commitment();
+    commitment = resource.commitment();
     const encoded = resource.encode();
 
-    try {
-      state.armPlaygroundResult = {
-        forwarder,
-        token,
-        quantityRaw: quantityBigInt.toString(),
-        quantityFormatted: formatBalance(quantityBigInt, 18, 2),
-        labelRefHex: `0x${labelDigest.toHex()}`,
-        valueRefHex: `0x${valueDigest.toHex()}`,
-        resourceCommitmentHex: `0x${commitment.toHex()}`,
-        encodedBase64: {
-          logicRef: encoded.logicRef,
-          labelRef: encoded.labelRef,
-          valueRef: encoded.valueRef,
-          nonce: encoded.nonce,
-          nkCommitment: encoded.nkCommitment,
-        },
-      };
-    } finally {
-      commitment.uniffiDestroy?.();
-      resource.uniffiDestroy?.();
-      nkCmt.uniffiDestroy?.();
-      nonceDigest.uniffiDestroy?.();
-      logicDigest.uniffiDestroy?.();
-      valueDigest.uniffiDestroy?.();
-      authVk.uniffiDestroy?.();
-      labelDigest.uniffiDestroy?.();
-    }
+    state.armPlaygroundResult = {
+      forwarder,
+      token,
+      quantityRaw: quantityBigInt.toString(),
+      quantityFormatted: formatBalance(quantityBigInt, 18, 2),
+      labelRefHex: `0x${labelDigest.toHex()}`,
+      valueRefHex: `0x${valueDigest.toHex()}`,
+      resourceCommitmentHex: `0x${commitment.toHex()}`,
+      encodedBase64: {
+        logicRef: encoded.logicRef,
+        labelRef: encoded.labelRef,
+        valueRef: encoded.valueRef,
+        nonce: encoded.nonce,
+        nkCommitment: encoded.nkCommitment,
+      },
+    };
   } catch (err) {
     state.armPlaygroundResult = null;
     state.armPlaygroundError = err instanceof Error ? err.message : String(err);
+  } finally {
+    commitment?.uniffiDestroy?.();
+    resource?.uniffiDestroy?.();
+    nkCmt?.uniffiDestroy?.();
+    nonceDigest?.uniffiDestroy?.();
+    logicDigest?.uniffiDestroy?.();
+    valueDigest?.uniffiDestroy?.();
+    authVk?.uniffiDestroy?.();
+    labelDigest?.uniffiDestroy?.();
   }
 }
 
@@ -391,10 +408,19 @@ function renderVaultTab() {
   const vault = state.vault;
   if (!vault) return '<div class="panel card">Loading AnomaPay Vault...</div>';
 
-  const invoiceLink = buildActiveInvoiceLink();
-  const qrPayload = state.qrMode === 'invoiceLink' ? invoiceLink : vault.payAddress;
+  let invoiceLink = '';
+  let invoiceLinkError = '';
+  try {
+    invoiceLink = buildActiveInvoiceLink();
+  } catch (err) {
+    invoiceLinkError = err instanceof Error ? err.message : String(err);
+  }
+  const qrPayload = state.qrMode === 'invoiceLink' ? invoiceLink || vault.payAddress : vault.payAddress;
   let qrSvg = '';
   try {
+    if (state.qrMode === 'invoiceLink' && invoiceLinkError) {
+      throw new Error(invoiceLinkError);
+    }
     qrSvg = renderQrSvg(qrPayload, { darkColor: '#111827', lightColor: '#FFFFFF', sizePx: 176 });
   } catch (err) {
     qrSvg = `<div class="alert alert-err">${escapeHtml(err.message)}</div>`;
@@ -470,7 +496,11 @@ function renderVaultTab() {
           </div>
           <div class="field" style="margin-top: 8px;">
             <label>Shareable #pay= Hash URI (No Backend Required)</label>
-            <div class="mono-box" style="max-height: 62px; overflow: auto;">${escapeHtml(invoiceLink)}</div>
+            ${
+              invoiceLinkError
+                ? `<div class="alert alert-err">${escapeHtml(invoiceLinkError)}</div>`
+                : `<div class="mono-box" style="max-height: 62px; overflow: auto;">${escapeHtml(invoiceLink)}</div>`
+            }
           </div>
         </div>
 
@@ -1082,9 +1112,9 @@ node cli/quietslip.mjs audit --preset dao</div>
             <div><strong>Path:</strong> contracts/QuietSlipIntentEscrow.sol (Solidity ^0.8.24)</div>
             <div style="margin-top:4px;"><strong>Auth &amp; Replay:</strong> EIP-712 PayrollIntent + ECDSA + per-maker nonce</div>
             <div style="margin-top:4px;"><strong>Settlement:</strong> Global nullifiers + OZ MerkleProof partial fills + settleBatch()</div>
-            <div style="margin-top:4px;"><strong>Recovery &amp; Audit:</strong> Expiry clawback + auditorViewKeyHash &amp; QSLIP-v1 digest</div>
+            <div style="margin-top:4px;"><strong>Recovery &amp; Audit:</strong> Expiry clawback + auditorViewKeyHash + maker-sealed anchorReceiptDigest()</div>
           </div>
-          <div class="mono-box" style="margin-top: 8px;">npm run test:contracts &nbsp;# 14/14 local Hardhat 3 tests ($0.00 spend)</div>
+          <div class="mono-box" style="margin-top: 8px;">npm run test:contracts &nbsp;# 33/33 local Hardhat 3 tests | npm test # 54/54 JS/WASM tests ($0.00 spend)</div>
         </div>
 
         <div class="card">
@@ -1217,8 +1247,13 @@ appRoot.addEventListener('click', async (event) => {
       if (state.vault?.payAddress) await copyText(state.vault.payAddress, 'PayAddress');
       break;
     case 'copy-invoice-link': {
-      const link = buildActiveInvoiceLink();
-      if (link) await copyText(link, '#pay= Invoice Link');
+      try {
+        const link = buildActiveInvoiceLink();
+        if (link) await copyText(link, '#pay= Invoice Link');
+      } catch (err) {
+        state.importedInvoiceError = err instanceof Error ? err.message : String(err);
+        render();
+      }
       break;
     }
     case 'qr-mode':

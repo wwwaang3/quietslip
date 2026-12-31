@@ -63,6 +63,11 @@ export const BNB_TOKEN_REGISTRY = {
   },
 };
 
+const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
+const MAX_INVOICE_HASH_LENGTH = 8192;
+const BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+const CANONICAL_UINT_RE = /^\d+$/;
+
 const tokenSymbolSchema = z.enum(['USDT', 'USDC', 'WBNB']);
 
 const invoicePayloadSchema = z.object({
@@ -71,24 +76,59 @@ const invoicePayloadSchema = z.object({
   merchantName: z.string().trim().min(1).max(120),
   payAddress: z.string().trim().refine((v) => isValidPayAddress(v), 'Invalid 135-byte AnomaPay PayAddress'),
   tokenSymbol: tokenSymbolSchema,
-  amount: z.string().trim().regex(/^\d+(\.\d{1,18})?$/, 'Amount must be a positive decimal string'),
+  amount: z
+    .string()
+    .trim()
+    .regex(/^\d+(\.\d{1,18})?$/, 'Amount must be a positive decimal string')
+    .refine((v) => parseUnits(v, 18) > 0n, 'Amount must be greater than zero'),
   memo: z.string().trim().max(240).optional().default(''),
   dueDate: z.string().trim().max(40).optional().default(''),
 });
 
 /** Converts a decimal amount string (e.g. "1250.50") into exact `bigint` base units. */
 export function parseTokenAmount(amountInput, decimals = 18) {
-  if (typeof amountInput === 'bigint') return amountInput;
-  const cleaned = String(amountInput ?? '').trim();
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 36) {
+    throw new Error(`Invalid decimals: ${String(decimals)}`);
+  }
+  if (typeof amountInput === 'bigint') {
+    if (amountInput < 0n) {
+      throw new Error(`Invalid token amount: negative bigint "${amountInput.toString()}"`);
+    }
+    return amountInput;
+  }
+  if (typeof amountInput === 'number') {
+    if (!Number.isFinite(amountInput) || amountInput < 0) {
+      throw new Error(`Invalid token amount: "${String(amountInput)}"`);
+    }
+  } else if (typeof amountInput !== 'string') {
+    throw new Error(`Invalid token amount: expected string, number, or bigint`);
+  }
+  const cleaned = String(amountInput).trim();
   if (!/^\d+(\.\d+)?$/.test(cleaned)) {
     throw new Error(`Invalid token amount: "${cleaned}"`);
+  }
+  const dotIdx = cleaned.indexOf('.');
+  if (dotIdx >= 0 && cleaned.length - dotIdx - 1 > decimals) {
+    throw new Error(`Invalid token amount: exceeds ${decimals} decimal places`);
   }
   return parseUnits(cleaned, decimals);
 }
 
 /** Formats a `bigint` base-unit quantity with SDK `formatBalance` and viem precision fallback. */
 export function formatTokenDisplay(quantity, decimals = 18, minFractionDigits = 2) {
-  const safeBigInt = typeof quantity === 'bigint' ? quantity : BigInt(quantity);
+  const safeBigInt =
+    typeof quantity === 'bigint'
+      ? quantity
+      : typeof quantity === 'string' && CANONICAL_UINT_RE.test(quantity.trim())
+        ? BigInt(quantity.trim())
+        : typeof quantity === 'number' && Number.isSafeInteger(quantity) && quantity >= 0
+          ? BigInt(quantity)
+          : (() => {
+              throw new Error(`Invalid quantity for display: ${String(quantity)}`);
+            })();
+  if (safeBigInt < 0n) {
+    throw new Error(`Quantity cannot be negative: ${safeBigInt.toString()}`);
+  }
   return {
     raw: safeBigInt,
     exactDecimal: formatUnits(safeBigInt, decimals),
@@ -116,26 +156,36 @@ export function deriveRecipientResourceParams({
   if (!isValidPayAddress(payAddress)) {
     throw new Error(`Invalid recipient PayAddress: ${String(payAddress).slice(0, 24)}...`);
   }
+  if (typeof quantity !== 'bigint' || quantity <= 0n) {
+    throw new Error('Recipient resource quantity must be a positive bigint');
+  }
   const pubKeys = decodePayAddress(payAddress);
-  const authVk = new AuthorityVerifyingKey(pubKeys.authorityPublicKey);
-  const nkCmt = new NullifierKeyCommitment(pubKeys.nullifierKeyCommitment);
-  const nonceDigest = deterministicNonceHex
-    ? Digest.fromHex(normalizeHex(deterministicNonceHex))
-    : Digest.fromBytes(randomBytes());
-
-  const valueDigest = calculateValueRefFromAuth(authVk, toHex(pubKeys.encryptionPublicKey));
-  const resource = Resource.create(
-    logicRefDigest,
-    labelRefDigest,
-    quantity,
-    valueDigest,
-    false,
-    nonceDigest,
-    nkCmt,
-  );
-  const commitmentDigest = resource.commitment();
+  let authVk;
+  let nkCmt;
+  let nonceDigest;
+  let valueDigest;
+  let resource;
+  let commitmentDigest;
 
   try {
+    authVk = new AuthorityVerifyingKey(pubKeys.authorityPublicKey);
+    nkCmt = new NullifierKeyCommitment(pubKeys.nullifierKeyCommitment);
+    nonceDigest = deterministicNonceHex
+      ? Digest.fromHex(normalizeHex(deterministicNonceHex))
+      : Digest.fromBytes(randomBytes());
+
+    valueDigest = calculateValueRefFromAuth(authVk, toHex(pubKeys.encryptionPublicKey));
+    resource = Resource.create(
+      logicRefDigest,
+      labelRefDigest,
+      quantity,
+      valueDigest,
+      false,
+      nonceDigest,
+      nkCmt,
+    );
+    commitmentDigest = resource.commitment();
+
     return {
       valueRef: `0x${valueDigest.toHex()}`,
       resourceCommitment: `0x${commitmentDigest.toHex()}`,
@@ -146,12 +196,12 @@ export function deriveRecipientResourceParams({
       nullifierKeyCommitment: toHex(pubKeys.nullifierKeyCommitment),
     };
   } finally {
-    commitmentDigest.uniffiDestroy?.();
-    resource.uniffiDestroy?.();
-    valueDigest.uniffiDestroy?.();
-    nonceDigest.uniffiDestroy?.();
-    nkCmt.uniffiDestroy?.();
-    authVk.uniffiDestroy?.();
+    commitmentDigest?.uniffiDestroy?.();
+    resource?.uniffiDestroy?.();
+    valueDigest?.uniffiDestroy?.();
+    nonceDigest?.uniffiDestroy?.();
+    nkCmt?.uniffiDestroy?.();
+    authVk?.uniffiDestroy?.();
   }
 }
 
@@ -191,21 +241,33 @@ export function createSampleInventoryNotes(tokenSymbol = 'USDT') {
   });
 }
 
+function parseBaseUnitQuantity(raw, label) {
+  if (typeof raw === 'bigint') return raw;
+  if (typeof raw === 'string' && CANONICAL_UINT_RE.test(raw.trim())) {
+    return BigInt(raw.trim());
+  }
+  if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0) {
+    return BigInt(raw);
+  }
+  throw new Error(`${label} has invalid base-unit quantity`);
+}
+
 function normalizeInventoryNote(note, index, token) {
+  if (!note || typeof note !== 'object') {
+    throw new Error(`Inventory note #${index + 1} must be an object`);
+  }
   const quantity =
-    typeof note.quantity === 'bigint'
-      ? note.quantity
-      : note.quantity !== undefined
-        ? BigInt(note.quantity)
-        : parseTokenAmount(note.amount ?? '0', token.decimals);
+    note.quantity !== undefined
+      ? parseBaseUnitQuantity(note.quantity, `Inventory note #${index + 1}`)
+      : parseTokenAmount(note.amount ?? '0', token.decimals);
 
   if (quantity <= 0n) {
     throw new Error(`Inventory note #${index + 1} must have positive quantity`);
   }
 
   return {
-    id: note.id || `note-${index + 1}`,
-    label: note.label || `Shielded Note #${index + 1}`,
+    id: String(note.id || `note-${index + 1}`).trim(),
+    label: String(note.label || `Shielded Note #${index + 1}`).trim(),
     tokenSymbol: token.symbol,
     tokenAddress: token.address,
     quantity,
@@ -214,13 +276,16 @@ function normalizeInventoryNote(note, index, token) {
 }
 
 function normalizeRecipient(recipient, index, token) {
+  if (!recipient || typeof recipient !== 'object') {
+    throw new Error(`Recipient #${index + 1} must be an object`);
+  }
   const payAddress = String(recipient.payAddress ?? '').trim();
   if (!isValidPayAddress(payAddress)) {
     throw new Error(`Recipient #${index + 1} (${recipient.name || 'Unnamed'}) has an invalid PayAddress`);
   }
   const quantity =
-    typeof recipient.quantity === 'bigint'
-      ? recipient.quantity
+    recipient.quantity !== undefined
+      ? parseBaseUnitQuantity(recipient.quantity, `Recipient #${index + 1}`)
       : parseTokenAmount(recipient.amount ?? recipient.amountFormatted ?? '0', token.decimals);
 
   if (quantity <= 0n) {
@@ -259,10 +324,13 @@ export async function planShieldedPayroll({
   await ensureAnomaSdk();
 
   const token = getBnbToken(tokenSymbol);
-  if (!isAddress(forwarderAddress)) {
+  if (typeof forwarderAddress !== 'string' || !isAddress(forwarderAddress)) {
     throw new Error(`Invalid ERC20Forwarder address: ${forwarderAddress}`);
   }
   const normalizedForwarder = getAddress(forwarderAddress);
+  if (normalizedForwarder === ZERO_ADDRESS) {
+    throw new Error('Invalid ERC20Forwarder address: zero address is not allowed');
+  }
 
   if (!Array.isArray(recipients) || recipients.length === 0) {
     throw new Error('At least one recipient is required to plan a shielded payroll');
@@ -339,16 +407,27 @@ export async function planShieldedPayroll({
         throw new Error(`Invalid EVM receiver address for WBNB native unwrap: ${trimmedUnwrap}`);
       }
       const evmReceiver = getAddress(trimmedUnwrap);
+      if (evmReceiver === ZERO_ADDRESS) {
+        throw new Error('Invalid EVM receiver address for WBNB native unwrap: zero address is not allowed');
+      }
+      if (typeof genericCallForwarderAddress !== 'string' || !isAddress(genericCallForwarderAddress)) {
+        throw new Error(`Invalid GenericCallForwarder address: ${genericCallForwarderAddress}`);
+      }
+      const gcForwarder = getAddress(genericCallForwarderAddress);
+      if (gcForwarder === ZERO_ADDRESS) {
+        throw new Error('Invalid GenericCallForwarder address: zero address is not allowed');
+      }
       const calls = buildUnwrapNativeCalls({
         weth: token.address,
         amount: totalNeeded,
         receiver: evmReceiver,
       });
       const encodedCallsHex = encodeGenericCalls(calls);
-      const gcForwarder = getAddress(genericCallForwarderAddress);
-      const gcLabelDigest = calculateGenericCallLabelRef(gcForwarder);
-      const gcValueDigest = calculateGenericCallValueRef(calls);
+      let gcLabelDigest;
+      let gcValueDigest;
       try {
+        gcLabelDigest = calculateGenericCallLabelRef(gcForwarder);
+        gcValueDigest = calculateGenericCallValueRef(calls);
         unwrapCallBundle = {
           tokenSymbol: 'WBNB',
           nativeSymbol: 'BNB',
@@ -370,8 +449,8 @@ export async function planShieldedPayroll({
           })),
         };
       } finally {
-        gcLabelDigest.uniffiDestroy?.();
-        gcValueDigest.uniffiDestroy?.();
+        gcLabelDigest?.uniffiDestroy?.();
+        gcValueDigest?.uniffiDestroy?.();
       }
     }
 
@@ -413,8 +492,15 @@ function bytesToBase64Url(bytes) {
 }
 
 function base64UrlToBytes(input) {
+  if (!input || !BASE64URL_RE.test(input)) {
+    throw new Error('Malformed invoice hash: invalid base64url characters');
+  }
   const normalized = input.replace(/-/g, '+').replace(/_/g, '/');
-  const padding = '='.repeat((4 - (normalized.length % 4)) % 4);
+  const padLen = (4 - (normalized.length % 4)) % 4;
+  if (padLen === 3) {
+    throw new Error('Malformed invoice hash: invalid base64url length');
+  }
+  const padding = '='.repeat(padLen);
   const binary = atob(normalized + padding);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) {
@@ -428,12 +514,22 @@ function base64UrlToBytes(input) {
  * suitable for QR codes and direct static-site routing.
  */
 export function encodeInvoiceHash(invoiceInput) {
+  if (!invoiceInput || typeof invoiceInput !== 'object' || Array.isArray(invoiceInput)) {
+    throw new Error('Invoice payload must be an object');
+  }
+  if (invoiceInput.version !== undefined && invoiceInput.version !== 'quietslip-invoice-v1') {
+    throw new Error(`Unsupported invoice version: ${String(invoiceInput.version)}`);
+  }
   const validated = invoicePayloadSchema.parse({
-    version: 'quietslip-invoice-v1',
     ...invoiceInput,
+    version: 'quietslip-invoice-v1',
   });
   const jsonBytes = new TextEncoder().encode(JSON.stringify(validated));
-  return `#pay=${bytesToBase64Url(jsonBytes)}`;
+  const encoded = `#pay=${bytesToBase64Url(jsonBytes)}`;
+  if (encoded.length > MAX_INVOICE_HASH_LENGTH) {
+    throw new Error(`Encoded invoice hash exceeds ${MAX_INVOICE_HASH_LENGTH} bytes`);
+  }
+  return encoded;
 }
 
 /**
@@ -444,6 +540,9 @@ export function decodeInvoiceHash(hashOrUrl) {
   if (!raw) {
     throw new Error('Invoice hash string cannot be empty');
   }
+  if (raw.length > MAX_INVOICE_HASH_LENGTH) {
+    throw new Error(`Invoice hash exceeds maximum length (${MAX_INVOICE_HASH_LENGTH} chars)`);
+  }
 
   let token = raw;
   const hashIdx = raw.indexOf('#pay=');
@@ -452,8 +551,12 @@ export function decodeInvoiceHash(hashOrUrl) {
   } else if (raw.startsWith('pay=')) {
     token = raw.slice(4);
   }
+  token = token.trim();
 
-  const decodedJson = new TextDecoder().decode(base64UrlToBytes(token.trim()));
+  const decodedJson = new TextDecoder('utf-8', { fatal: true }).decode(base64UrlToBytes(token));
   const parsed = JSON.parse(decodedJson);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Decoded invoice payload must be a JSON object');
+  }
   return invoicePayloadSchema.parse(parsed);
 }

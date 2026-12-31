@@ -254,10 +254,21 @@ function buildMatrix(text) {
   return { size, modules };
 }
 
+const SAFE_HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+
 /**
  * Renders a crisp quiet-zone SVG QR code for a PayAddress or `#pay=` invoice URL.
  */
 export function renderQrSvg(text, { darkColor = '#111827', lightColor = '#FFFFFF', sizePx = 192 } = {}) {
+  if (typeof text !== 'string' || text.length === 0) {
+    throw new Error('QR payload must be a non-empty string');
+  }
+  if (!SAFE_HEX_COLOR_RE.test(darkColor) || !SAFE_HEX_COLOR_RE.test(lightColor)) {
+    throw new Error('QR colors must be valid hex color literals (e.g. #111827)');
+  }
+  if (!Number.isInteger(sizePx) || sizePx < 32 || sizePx > 2048) {
+    throw new Error('QR sizePx must be an integer between 32 and 2048');
+  }
   const { size, modules } = buildMatrix(text);
   const quiet = 3;
   const viewSize = size + quiet * 2;

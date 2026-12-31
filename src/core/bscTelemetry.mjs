@@ -3,17 +3,17 @@
  * Refreshed via `node scripts/refresh-rpc-snapshot.mjs`.
  */
 export const BSC_RPC_SNAPSHOT = Object.freeze({
-  capturedAt: '2026-12-31T11:30:53.788Z',
+  capturedAt: '2026-12-31T20:15:37.846Z',
   mode: 'read-only-live-rpc',
   walletSpendUsd: '0.00',
   mainnet: Object.freeze({
     network: 'bsc-mainnet',
     endpoint: 'https://bsc-dataseed.binance.org',
-    capturedAt: '2026-12-31T11:30:52.359Z',
+    capturedAt: '2026-12-31T20:15:37.522Z',
     chainId: 56,
     chainIdHex: '0x38',
-    blockNumber: 142551930,
-    blockNumberHex: '0x87f2b7a',
+    blockNumber: 142621859,
+    blockNumberHex: '0x8803ca3',
     gasPriceWei: '50000000',
     gasPriceGwei: '0.0500',
     verifiedTokenContracts: Object.freeze({
@@ -25,11 +25,11 @@ export const BSC_RPC_SNAPSHOT = Object.freeze({
   testnet: Object.freeze({
     network: 'bsc-testnet',
     endpoint: 'https://bsc-testnet-rpc.publicnode.com',
-    capturedAt: '2026-12-31T11:30:53.788Z',
+    capturedAt: '2026-12-31T20:15:37.319Z',
     chainId: 97,
     chainIdHex: '0x61',
-    blockNumber: 151677241,
-    blockNumberHex: '0x90a6939',
+    blockNumber: 151747081,
+    blockNumberHex: '0x90b7a09',
     gasPriceWei: '100000000',
     gasPriceGwei: '0.1000',
   }),
@@ -72,14 +72,32 @@ export async function probeReadOnlyBscNetwork(label, urls, timeoutMs = 6000) {
         call('eth_blockNumber'),
         call('eth_gasPrice'),
       ]);
+      const hexQuantityRe = /^0x[0-9a-fA-F]+$/;
+      if (
+        typeof chainIdHex !== 'string' || !hexQuantityRe.test(chainIdHex) ||
+        typeof blockNumberHex !== 'string' || !hexQuantityRe.test(blockNumberHex) ||
+        typeof gasPriceHex !== 'string' || !hexQuantityRe.test(gasPriceHex)
+      ) {
+        throw new Error(`Malformed RPC hex quantity from ${url}`);
+      }
+      const chainId = Number(BigInt(chainIdHex));
+      const expectedChainId =
+        label === 'bsc-mainnet' ? 56 : label === 'bsc-testnet' ? 97 : null;
+      if (expectedChainId !== null && chainId !== expectedChainId) {
+        throw new Error(`Unexpected chainId ${chainId} from ${url} (expected ${expectedChainId})`);
+      }
+      const blockNumberBigInt = BigInt(blockNumberHex);
+      if (blockNumberBigInt > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw new Error(`Block number exceeds JS safe integer range from ${url}`);
+      }
       const gasPriceWei = BigInt(gasPriceHex);
       return {
         network: label,
         endpoint: url,
         capturedAt: new Date().toISOString(),
-        chainId: parseInt(chainIdHex, 16),
+        chainId,
         chainIdHex,
-        blockNumber: parseInt(blockNumberHex, 16),
+        blockNumber: Number(blockNumberBigInt),
         blockNumberHex,
         gasPriceWei: gasPriceWei.toString(),
         gasPriceGwei: (Number(gasPriceWei) / 1e9).toFixed(4),

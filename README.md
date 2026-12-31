@@ -24,8 +24,8 @@ QuietSlip lets BNB Smart Chain (`chainId: 56`) DAOs, merchants, and grant collec
 - **Companion Solidity Contract (`contracts/QuietSlipIntentEscrow.sol`)**:
   - Commitment-based shielded invoice & batch payroll escrow companion contract (`Solidity ^0.8.24`, OpenZeppelin `EIP712`, `ECDSA`, `MerkleProof`, `SafeERC20`, `ReentrancyGuard`).
   - Zero plaintext invoice line items, names, roles, memos, or PayAddress strings on-chain — only `bytes32` commitments (`invoiceCommitment`, `payrollRoot`, `labelRef`, `resourceCommitment`, `nullifier`, `auditorViewKeyHash`, `receiptDigest`).
-  - Supports full single-fill settlement, progressive partial fills, atomic `settleBatch()`, EIP-712 maker-signed relayer intents with per-maker nonce replay resistance, global AnomaPay-style double-nullifier protection, maker-only expiry clawback, and domain-bound selective auditor view-key hash verification matching `src/core/escrowIntent.mjs` bit-for-bit.
-  - Verified strictly in an isolated local **Hardhat 3** workspace (`hardhat/`, **14/14 tests passing**, keeping Vite builds clean and green).
+  - Supports full single-fill settlement, progressive partial fills, atomic `settleBatch()`, EIP-712 maker-signed relayer intents with per-maker nonce replay resistance, global AnomaPay-style double-nullifier protection, maker-only expiry clawback, trustless immutable design (zero admin/owner key), and maker-attested selective auditor view-key/receipt binding (`anchorReceiptDigest()` prevents relayer/frontrunner `receiptDigest` poisoning and post-hoc equivocation) matching `src/core/escrowIntent.mjs` bit-for-bit.
+  - Verified strictly in an isolated local **Hardhat 3** workspace (`hardhat/`, **33/33 tests passing**, keeping Vite builds clean and green).
 - **Live Read-Only BSC Telemetry (`telemetry/bsc-rpc-snapshot.json`, `src/core/bscTelemetry.mjs`)**:
   - Verified read-only JSON-RPC checks (`eth_chainId`, `eth_blockNumber`, `eth_gasPrice`, `eth_getCode`) against BSC Mainnet (`chainId: 56`) and BSC Testnet (`chainId: 97`) — **$0.00 real wallet spend, zero mainnet/testnet deployments**.
 - **Interactive Studio UI + Node >= 22 CLI (`cli/quietslip.mjs`)**:
@@ -35,12 +35,12 @@ QuietSlip lets BNB Smart Chain (`chainId: 56`) DAOs, merchants, and grant collec
 
 ## Live Read-Only BSC RPC Snapshot (`$0.00` Spend)
 
-Refreshed on `2026-12-31T11:30:53.788Z` via `npm run rpc:refresh` (read-only public RPCs only — zero private keys, zero transactions, zero deployments):
+Refreshed on `2026-12-31T20:15:37.846Z` via `npm run rpc:refresh` (read-only public RPCs only — zero private keys, zero transactions, zero deployments):
 
 | Network | Chain ID | Endpoint | Head Block | Gas Price | Verified Mainnet BEP-20 Bytecode |
 |---|---:|---|---:|---:|---|
-| BSC Mainnet | `56` (`0x38`) | `https://bsc-dataseed.binance.org` | `142,551,930` | `0.0500 gwei` | USDT `4,413 B` · USDC `1,596 B` · WBNB `3,124 B` |
-| BSC Testnet | `97` (`0x61`) | `https://bsc-testnet-rpc.publicnode.com` | `151,677,241` | `0.1000 gwei` | Read-only chain check |
+| BSC Mainnet | `56` (`0x38`) | `https://bsc-dataseed.binance.org` | `142,621,859` | `0.0500 gwei` | USDT `4,413 B` · USDC `1,596 B` · WBNB `3,124 B` |
+| BSC Testnet | `97` (`0x61`) | `https://bsc-testnet-rpc.publicnode.com` | `151,747,081` | `0.1000 gwei` | Read-only chain check |
 
 ---
 
@@ -57,7 +57,7 @@ quietslip/
 ├── hardhat/
 │   ├── hardhat.config.js         # Isolated Hardhat 3 config (zero Vite interference)
 │   ├── sync-contracts.mjs        # Copies canonical contracts/ into gitignored hardhat/contracts/
-│   └── test/QuietSlipIntentEscrow.test.mjs # 14 local Hardhat unit tests
+│   ├── test/QuietSlipIntentEscrow.test.mjs # 33 local Hardhat unit & adversarial security tests
 ├── src/
 │   ├── app.mjs                  # 4-tab interactive Studio UI + Companion & BSC RPC cards
 │   ├── styles.css               # Light Editorial Fintech Atelier theme (375px-1280px responsive)
@@ -79,7 +79,7 @@ quietslip/
 │   ├── nodeWasmShim.mjs         # Node >= 22 file:// WASM fetch shim
 │   └── quietslip.mjs            # CLI: keygen, decode, payroll, receipt-encrypt/decrypt, audit, --json
 ├── test/
-│   └── quietslip.test.mjs       # 32 automated JS/WASM/CLI/edge-case tests via node --test
+│   └── quietslip.test.mjs       # 54 automated JS/WASM/CLI/security tests via node --test
 ├── docs/                        # Vite production bundle + assets/*.wasm + media/
 ├── media/                       # Verified 1280x720 JPEGs + 4.95 MB 74s demo MP4
 ├── PRIVACY_DESIGN.md            # Threat model, PRF hierarchy & ARM cryptographic flow
@@ -94,10 +94,10 @@ quietslip/
 
 ```bash
 npm install
-npm test                  # 32/32 JS, ARM Rust-WASM, edge-case & CLI tests
+npm test                  # 54/54 JS, ARM Rust-WASM, security & CLI tests
 
 npm --prefix hardhat install
-npm run test:contracts    # 14/14 local Hardhat 3 tests ($0.00 spend)
+npm run test:contracts    # 33/33 local Hardhat 3 tests ($0.00 spend)
 ```
 
 ### Build, Refresh Telemetry & Preview Studio
@@ -121,10 +121,21 @@ node cli/quietslip.mjs audit --preset dao
 
 ---
 
+## Security Hardening & Self-Audit Summary
+
+- **Escrow Contract Hardening (`contracts/QuietSlipIntentEscrow.sol`)**:
+  - Blocked relayer/frontrunner `receiptDigest` poisoning: `fillReceiptDigests` and `lastReceiptDigest` are written only by `escrow.maker` (during settlement or once post-settlement via `anchorReceiptDigest()`), scoped to `intentNullifierSettled[intentId][nullifier]` with immutability guard `ReceiptDigestAlreadyAnchored`.
+  - Rejected EOA token addresses (`TokenNotContract`), self-referential `maker`/`token`/`receiver` (`SelfAddressNotAllowed`), and underflow panics on downward-rebasing tokens in `_pullExact`.
+  - Added fail-fast `maxFills` check in `settleBatch()`, explicit zero-nullifier guard in `verifyAuditorReceiptBinding()`, and adversarial tests for high-`s`/64-byte/bad-`v` signatures, cross-`chainId`/cross-contract domains, fee-on-transfer, false-return, short-pull, void-return (USDT-style), and reentrancy mocks.
+- **JS/WASM, CLI & UI Hardening (`src/`, `cli/`)**:
+  - `escrowIntent.mjs`: strict `bytes32`, non-zero address, `uint256` bounds, and `Number.isInteger` leaf index check (fixed `NaN`/float bypass in `getProof`).
+  - `invoicePayroll.mjs`: rejected `0` invoice amounts, negative `bigint`/non-finite/over-precision amounts, zero-address forwarders/unwrap receivers, non-base64url/oversized/invalid-UTF-8 `#pay=` hashes, and mismatched versions; wrapped WASM handle allocations in `try/finally`.
+  - `anomaVault.mjs`, `auditReceipts.mjs`, `presets.mjs`, `bscTelemetry.mjs`, `qr.mjs`, `cli/`: tightened keyring schema & input caps, even-length hex & schema validation for `QSLIP-v1`/memos, `Object.hasOwn` preset lookup, RPC `chainId` & hex validation, QR SVG hex-color/sizePx anti-injection guards, `.wasm`-only `file://` fetch shim, strict CLI flag parsing, and safe UI error display when typing invalid quick-invoice amounts.
+
 ## Honest Execution & Testing Disclosure
 
-- **Client-Side Cryptography (`32/32` passing)**: All keyring derivation, 135-byte PayAddress codecs, UTXO coin selection, GenericCall builders, ARM WASM resource commitments, Merkle proof helpers, and AES-GCM selective disclosure run genuinely client-side using `@anomaorg/anoma-app-sdk@2.0.1` and `@anomaorg/arm-bindings@2.0.0`.
-- **Companion Smart Contract (`14/14` passing, Local Hardhat Only)**: `contracts/QuietSlipIntentEscrow.sol` is compiled with `solc 0.8.28` and tested exclusively on a local in-memory Hardhat 3 EVM network. **Zero mainnet or testnet deployments were broadcast.**
+- **Client-Side Cryptography (`54/54` passing)**: All keyring derivation, 135-byte PayAddress codecs, UTXO coin selection, GenericCall builders, ARM WASM resource commitments, Merkle proof helpers, and AES-GCM selective disclosure run genuinely client-side using `@anomaorg/anoma-app-sdk@2.0.1` and `@anomaorg/arm-bindings@2.0.0`.
+- **Companion Smart Contract (`33/33` passing, Local Hardhat Only)**: `contracts/QuietSlipIntentEscrow.sol` is compiled with `solc 0.8.28` and tested exclusively on a local in-memory Hardhat 3 EVM network. **Zero mainnet or testnet deployments were broadcast.**
 - **Live Network Checks (`$0.00` Spend)**: BSC Mainnet (`chainId: 56`) and Testnet (`chainId: 97`) checks are strictly read-only (`eth_chainId`, `eth_blockNumber`, `eth_gasPrice`, `eth_getCode`). No live wallet funds were spent, and this repository contains zero fabricated transaction hashes.
 
 ## License

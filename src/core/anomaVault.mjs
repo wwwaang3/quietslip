@@ -20,15 +20,25 @@ let sdkInitPromise = null;
 let sdkInitialized = false;
 let sdkInitDurationMs = null;
 
-const keyPairJsonSchema = z.record(z.string(), z.string().regex(/^0x[0-9a-fA-F]+$/));
+const keyPairJsonSchema = z.object({
+  privateKey: z.string().regex(/^0x(?:[0-9a-fA-F]{2})+$/),
+  publicKey: z.string().regex(/^0x(?:[0-9a-fA-F]{2})+$/),
+});
+
+const nullifierKeyPairJsonSchema = z.object({
+  nk: z.string().regex(/^0x[0-9a-fA-F]{64}$/),
+  cnk: z.string().regex(/^0x[0-9a-fA-F]{64}$/),
+});
 
 const userKeyringJsonSchema = z.object({
   authorityKeyPair: keyPairJsonSchema,
   discoveryKeyPair: keyPairJsonSchema,
   encryptionKeyPair: keyPairJsonSchema,
-  nullifierKeyPair: keyPairJsonSchema,
+  nullifierKeyPair: nullifierKeyPairJsonSchema,
   storageKey: z.string().regex(/^0x[0-9a-fA-F]{64}$/),
 });
+
+const MAX_PAY_ADDRESS_STRING_LEN = 512;
 
 const CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -172,8 +182,8 @@ function formatVaultBundle(keyring, derivationMode, metadata = {}) {
 export async function createDeterministicVault(ikmText, salt = 'quietslip-bnb-v1') {
   const parsed = z
     .object({
-      ikmText: z.string().trim().min(1, 'Seed / IKM text must not be empty'),
-      salt: z.string().trim().min(1, 'Derivation salt must not be empty'),
+      ikmText: z.string().trim().min(1, 'Seed / IKM text must not be empty').max(4096, 'Seed / IKM text exceeds 4096 characters'),
+      salt: z.string().trim().min(1, 'Derivation salt must not be empty').max(512, 'Derivation salt exceeds 512 characters'),
     })
     .parse({ ikmText, salt });
 
@@ -215,6 +225,15 @@ export function inspectPayAddress(payAddress) {
       payAddress: trimmed,
       expectedByteLength: PAY_ADDRESS_BYTE_LENGTH,
       error: 'PayAddress cannot be empty',
+      byteMap: [],
+    };
+  }
+  if (trimmed.length > MAX_PAY_ADDRESS_STRING_LEN) {
+    return {
+      valid: false,
+      payAddress: trimmed.slice(0, 64),
+      expectedByteLength: PAY_ADDRESS_BYTE_LENGTH,
+      error: `PayAddress exceeds maximum expected length (${MAX_PAY_ADDRESS_STRING_LEN} chars)`,
       byteMap: [],
     };
   }

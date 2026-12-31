@@ -22,6 +22,11 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
  *      - Double-hashed Merkle leaf verification binding each partial/full fill to payrollRoot.
  *      - Expiry clawback returning unspent principal exclusively to the escrow maker.
  *      - Selective auditor view-key hash verification binding off-chain QSLIP-v1 decryption proofs.
+ *      - Receipt-digest integrity: `fillReceiptDigests` and `lastReceiptDigest` are written only
+ *        by `escrow.maker` (either directly inside `settleFill`/`settleBatch` or post-settlement via
+ *        one-time `anchorReceiptDigest`) so unauthenticated relayers/frontrunners cannot poison
+ *        auditor receipt bindings. `FillSettled.receiptDigest` is caller-supplied event metadata.
+ *      - Trustless immutable design: no owner/admin/upgrade/pause key exists.
  *      - Note: Companion contract tested strictly on local Hardhat EVM ($0.00 live spend).
  */
 contract QuietSlipIntentEscrow is EIP712, ReentrancyGuard {
@@ -78,6 +83,7 @@ contract QuietSlipIntentEscrow is EIP712, ReentrancyGuard {
     mapping(bytes32 => EscrowState) private _escrows;
     mapping(address => mapping(uint256 => bool)) public usedNonces;
     mapping(bytes32 => bool) public nullifierSpent;
+    mapping(bytes32 => mapping(bytes32 => bool)) public intentNullifierSettled;
     mapping(bytes32 => mapping(bytes32 => bytes32)) public fillReceiptDigests;
 
     event EscrowOpened(
@@ -112,7 +118,15 @@ contract QuietSlipIntentEscrow is EIP712, ReentrancyGuard {
         uint64 clawedBackAt
     );
 
+    event ReceiptDigestAnchored(
+        bytes32 indexed intentId,
+        bytes32 indexed nullifier,
+        bytes32 receiptDigest
+    );
+
     error ZeroAddress();
+    error SelfAddressNotAllowed();
+    error TokenNotContract(address token);
     error ZeroAmount();
     error ZeroCommitment();
     error InvalidMaxFills();
@@ -127,6 +141,8 @@ contract QuietSlipIntentEscrow is EIP712, ReentrancyGuard {
     error InvalidIntentSignature();
     error UnexpectedTransferAmount(uint256 expected, uint256 received);
     error NullifierAlreadySpent(bytes32 nullifier);
+    error NullifierNotInEscrow(bytes32 intentId, bytes32 nullifier);
+    error ReceiptDigestAlreadyAnchored(bytes32 intentId, bytes32 nullifier);
     error InvalidFillProof();
     error MaxFillsExceeded(bytes32 intentId, uint256 maxFills);
     error FillExceedsRemaining(uint256 requested, uint256 remaining);
@@ -212,6 +228,10 @@ contract QuietSlipIntentEscrow is EIP712, ReentrancyGuard {
         bytes calldata signature
     ) external nonReentrant returns (bytes32 intentId) {
         if (intent.maker == address(0) || intent.token == address(0)) revert ZeroAddress();
+        if (intent.maker == address(this) || intent.token == address(this)) {
+            revert SelfAddressNotAllowed();
+        }
+        if (intent.token.code.length == 0) revert TokenNotContract(intent.token);
         if (intent.totalAmount == 0) revert ZeroAmount();
         if (intent.maxFills == 0) revert InvalidMaxFills();
         if (intent.expiry <= block.timestamp) revert InvalidExpiry();
@@ -264,7 +284,11 @@ contract QuietSlipIntentEscrow is EIP712, ReentrancyGuard {
         IERC20 token = IERC20(tokenAddr);
         uint256 balanceBefore = token.balanceOf(address(this));
         token.safeTransferFrom(from, address(this), expectedAmount);
-        uint256 received = token.balanceOf(address(this)) - balanceBefore;
+        uint256 balanceAfter = token.balanceOf(address(this));
+        if (balanceAfter < balanceBefore) {
+            revert UnexpectedTransferAmount(expectedAmount, 0);
+        }
+        uint256 received = balanceAfter - balanceBefore;
         if (received != expectedAmount) {
             revert UnexpectedTransferAmount(expectedAmount, received);
         }
@@ -291,9 +315,40 @@ contract QuietSlipIntentEscrow is EIP712, ReentrancyGuard {
     ) external nonReentrant {
         if (items.length == 0) revert EmptyBatch();
         EscrowState storage escrow = _requireActiveEscrow(intentId);
+        if (items.length > escrow.maxFills - escrow.filledCount) {
+            revert MaxFillsExceeded(intentId, escrow.maxFills);
+        }
         for (uint256 i = 0; i < items.length; i++) {
             _settleFill(intentId, escrow, items[i]);
         }
+    }
+
+    /**
+     * @notice Permanently anchors a maker-attested QSLIP-v1 SHA-256 `receiptDigest` onto a fill
+     *         already settled under `intentId` (for example, when a third-party relayer executed
+     *         `settleFill` or `settleBatch`). Only `escrow.maker` may anchor, and each nullifier
+     *         can be anchored at most once to prevent post-hoc audit equivocation.
+     */
+    function anchorReceiptDigest(
+        bytes32 intentId,
+        bytes32 nullifier,
+        bytes32 receiptDigest
+    ) external nonReentrant {
+        EscrowState storage escrow = _escrows[intentId];
+        if (!escrow.exists) revert EscrowNotFound(intentId);
+        if (msg.sender != escrow.maker) revert UnauthorizedMaker();
+        if (nullifier == bytes32(0) || receiptDigest == bytes32(0)) revert ZeroCommitment();
+        if (!intentNullifierSettled[intentId][nullifier]) {
+            revert NullifierNotInEscrow(intentId, nullifier);
+        }
+        if (fillReceiptDigests[intentId][nullifier] != bytes32(0)) {
+            revert ReceiptDigestAlreadyAnchored(intentId, nullifier);
+        }
+
+        escrow.lastReceiptDigest = receiptDigest;
+        fillReceiptDigests[intentId][nullifier] = receiptDigest;
+
+        emit ReceiptDigestAnchored(intentId, nullifier, receiptDigest);
     }
 
     /**
@@ -343,7 +398,7 @@ contract QuietSlipIntentEscrow is EIP712, ReentrancyGuard {
         bytes32 viewKeyDigest,
         bytes32 receiptDigest
     ) external view returns (bool) {
-        if (receiptDigest == bytes32(0)) return false;
+        if (nullifier == bytes32(0) || receiptDigest == bytes32(0)) return false;
         if (!verifyAuditorViewKey(intentId, viewKeyDigest)) return false;
         return fillReceiptDigests[intentId][nullifier] == receiptDigest;
     }
@@ -382,6 +437,7 @@ contract QuietSlipIntentEscrow is EIP712, ReentrancyGuard {
         FillItem calldata item
     ) private {
         if (item.receiver == address(0)) revert ZeroAddress();
+        if (item.receiver == address(this)) revert SelfAddressNotAllowed();
         if (item.fillAmount == 0) revert ZeroAmount();
         if (item.nullifier == bytes32(0) || item.resourceCommitment == bytes32(0)) {
             revert ZeroCommitment();
@@ -411,11 +467,16 @@ contract QuietSlipIntentEscrow is EIP712, ReentrancyGuard {
         }
 
         nullifierSpent[item.nullifier] = true;
+        intentNullifierSettled[intentId][item.nullifier] = true;
         escrow.filledAmount += item.fillAmount;
         escrow.filledCount += 1;
-        if (item.receiptDigest != bytes32(0)) {
+        // Only the escrow maker may bind authoritative receipt digests during settlement.
+        // Relayer-submitted fills still emit `item.receiptDigest` as caller metadata, and
+        // the maker may seal the verified digest post-settlement via `anchorReceiptDigest`.
+        if (msg.sender == escrow.maker && item.receiptDigest != bytes32(0)) {
             escrow.lastReceiptDigest = item.receiptDigest;
             fillReceiptDigests[intentId][item.nullifier] = item.receiptDigest;
+            emit ReceiptDigestAnchored(intentId, item.nullifier, item.receiptDigest);
         }
         if (escrow.filledAmount == escrow.totalAmount) {
             escrow.settled = true;

@@ -58,7 +58,13 @@ const PRESET_DEFINITIONS = {
  * and matching BNB Chain UTXO inventory notes.
  */
 export async function loadPayrollPreset(presetKey = 'dao') {
-  const def = PRESET_DEFINITIONS[presetKey] || PRESET_DEFINITIONS.dao;
+  const key = String(presetKey ?? 'dao').trim();
+  if (!Object.hasOwn(PRESET_DEFINITIONS, key)) {
+    throw new Error(
+      `Unknown payroll preset "${key}". Expected one of: ${Object.keys(PRESET_DEFINITIONS).join(', ')}`,
+    );
+  }
+  const def = PRESET_DEFINITIONS[key];
   const treasuryVault = await createDeterministicVault(def.treasurySeed, 'quietslip-bnb-v1');
 
   const recipients = [];

@@ -1,5 +1,5 @@
 {
-  "capturedAt": "2026-12-31T11:30:53.788Z",
+  "capturedAt": "2026-12-31T20:15:37.846Z",
   "mode": "read-only-live-rpc",
   "walletSpendUsd": "0.00",
   "mainnetDeployments": 0,
@@ -8,11 +8,11 @@
     "mainnet": {
       "network": "bsc-mainnet",
       "endpoint": "https://bsc-dataseed.binance.org",
-      "capturedAt": "2026-12-31T11:30:52.359Z",
+      "capturedAt": "2026-12-31T20:15:37.522Z",
       "chainId": 56,
       "chainIdHex": "0x38",
-      "blockNumber": 142551930,
-      "blockNumberHex": "0x87f2b7a",
+      "blockNumber": 142621859,
+      "blockNumberHex": "0x8803ca3",
       "gasPriceWei": "50000000",
       "gasPriceGwei": "0.0500",
       "verifiedTokenContracts": {
@@ -33,11 +33,11 @@
     "testnet": {
       "network": "bsc-testnet",
       "endpoint": "https://bsc-testnet-rpc.publicnode.com",
-      "capturedAt": "2026-12-31T11:30:53.788Z",
+      "capturedAt": "2026-12-31T20:15:37.319Z",
       "chainId": 97,
       "chainIdHex": "0x61",
-      "blockNumber": 151677241,
-      "blockNumberHex": "0x90a6939",
+      "blockNumber": 151747081,
+      "blockNumberHex": "0x90b7a09",
       "gasPriceWei": "100000000",
       "gasPriceGwei": "0.1000"
     }

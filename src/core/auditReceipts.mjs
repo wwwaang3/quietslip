@@ -1,15 +1,21 @@
-import { aesDecrypt, aesEncrypt, decryptJson, encryptJson } from '@anomaorg/anoma-app-sdk';
+import { aesDecrypt, aesEncrypt, decryptJson, encryptJson, isValidPayAddress } from '@anomaorg/anoma-app-sdk';
 import { bigIntReplacer, buildBigIntReviver, toHex } from '@anomaorg/anoma-app-sdk/primitives';
 import { z } from 'zod';
 
 export const AUDIT_SLIP_PREFIX = 'QSLIP-v1:';
 const AUDIT_BIGINT_KEYS = ['totalAmount', 'selectedTotal', 'changeAmount', 'quantity'];
+const EVEN_HEX_RE = /^0x(?:[0-9a-fA-F]{2})+$/;
+const MAX_ENCRYPTED_HEX_LENGTH = 1_048_576;
 
 const createReceiptInputSchema = z.object({
   invoiceId: z.string().trim().min(1).max(64),
   issuerName: z.string().trim().min(1).max(120),
   memo: z.string().trim().max(280).optional().default(''),
-  treasuryPayAddress: z.string().trim().min(1),
+  treasuryPayAddress: z
+    .string()
+    .trim()
+    .min(1)
+    .refine((v) => isValidPayAddress(v), 'treasuryPayAddress must be a valid 135-byte AnomaPay PayAddress'),
   timestamp: z.string().trim().optional(),
 });
 
@@ -18,6 +24,9 @@ const createReceiptInputSchema = z.object({
  * the compliance receipt payload to the treasury PayAddress and invoice ID.
  */
 export async function computeReceiptCommitmentDigest(receiptCore) {
+  if (!receiptCore || typeof receiptCore !== 'object' || Array.isArray(receiptCore)) {
+    throw new Error('receiptCore must be a non-null object');
+  }
   const canonicalPayload = JSON.stringify(receiptCore, bigIntReplacer);
   const encoded = new TextEncoder().encode(canonicalPayload);
   const hashBuffer = await globalThis.crypto.subtle.digest('SHA-256', encoded);
@@ -44,6 +53,15 @@ export async function createEncryptedAuditReceipt({
   timestamp,
 }) {
   assertStorageKey(storageKey);
+  if (
+    !payrollPlan ||
+    typeof payrollPlan !== 'object' ||
+    !payrollPlan.token ||
+    !Array.isArray(payrollPlan.selectedInputs) ||
+    !Array.isArray(payrollPlan.recipientOutputs)
+  ) {
+    throw new Error('payrollPlan must be a valid planned payroll object');
+  }
   const resolvedTreasury =
     treasuryPayAddress ||
     payrollPlan.treasuryPayAddress ||
@@ -133,8 +151,11 @@ export async function decryptAuditReceipt(storageKey, slipInput) {
     ? raw.slice(AUDIT_SLIP_PREFIX.length).trim()
     : raw;
 
-  if (!/^0x[0-9a-fA-F]+$/.test(encryptedHex)) {
-    throw new Error('Malformed QSLIP-v1 payload: expected hex ciphertext');
+  if (!EVEN_HEX_RE.test(encryptedHex)) {
+    throw new Error('Malformed QSLIP-v1 payload: expected even-length 0x-prefixed hex ciphertext');
+  }
+  if (encryptedHex.length > MAX_ENCRYPTED_HEX_LENGTH) {
+    throw new Error('Malformed QSLIP-v1 payload: ciphertext exceeds maximum allowed size');
   }
 
   let decrypted;
@@ -152,9 +173,21 @@ export async function decryptAuditReceipt(storageKey, slipInput) {
     );
   }
 
+  if (
+    !decrypted ||
+    typeof decrypted !== 'object' ||
+    Array.isArray(decrypted) ||
+    decrypted.schema !== 'quietslip-audit-v1'
+  ) {
+    throw new Error('Audit slip payload schema verification failed');
+  }
+
   const { commitmentDigest, ...receiptCore } = decrypted;
+  if (typeof commitmentDigest !== 'string' || !/^(?:0x)?[0-9a-f]{64}$/.test(commitmentDigest)) {
+    throw new Error('Audit slip commitment digest verification failed');
+  }
   const expectedDigest = await computeReceiptCommitmentDigest(receiptCore);
-  const digestMatches = Boolean(commitmentDigest && commitmentDigest === expectedDigest);
+  const digestMatches = commitmentDigest === expectedDigest;
   if (!digestMatches) {
     throw new Error('Audit slip commitment digest verification failed');
   }
@@ -176,5 +209,8 @@ export async function sealConfidentialMemo(storageKey, memoText) {
 /** Decrypts an auxiliary confidential memo sealed by `sealConfidentialMemo`. */
 export async function openConfidentialMemo(storageKey, encryptedHex) {
   assertStorageKey(storageKey);
-  return aesDecrypt(storageKey, encryptedHex);
+  if (typeof encryptedHex !== 'string' || !EVEN_HEX_RE.test(encryptedHex.trim())) {
+    throw new Error('Malformed encrypted memo payload: expected even-length 0x-prefixed hex');
+  }
+  return aesDecrypt(storageKey, encryptedHex.trim());
 }

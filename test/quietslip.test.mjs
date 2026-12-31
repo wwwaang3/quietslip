@@ -650,3 +650,420 @@ test('32. BSC read-only RPC snapshot verifies Mainnet (56), Testnet (97), and ca
   assert.ok(BSC_RPC_SNAPSHOT.testnet.blockNumber > 100000000);
   assert.ok(BigInt(BSC_RPC_SNAPSHOT.testnet.gasPriceWei) > 0n);
 });
+
+test('33. parseTokenAmount() rejects negative bigint, NaN, Infinity, non-primitives, and excessive decimals', () => {
+  assert.throws(() => parseTokenAmount(-1n, 18), /negative bigint/i);
+  assert.throws(() => parseTokenAmount(NaN, 18), /Invalid token amount/i);
+  assert.throws(() => parseTokenAmount(Infinity, 18), /Invalid token amount/i);
+  assert.throws(() => parseTokenAmount(-Infinity, 18), /Invalid token amount/i);
+  assert.throws(() => parseTokenAmount(-2.5, 18), /Invalid token amount/i);
+  assert.throws(() => parseTokenAmount({}, 18), /expected string, number, or bigint/i);
+  assert.throws(() => parseTokenAmount('1.1234567890123456789', 18), /exceeds 18 decimal/i);
+  assert.throws(() => parseTokenAmount('10', -1), /Invalid decimals/i);
+  assert.throws(() => parseTokenAmount('10', 1.5), /Invalid decimals/i);
+  assert.throws(() => parseTokenAmount('10', 40), /Invalid decimals/i);
+  assert.throws(() => parseTokenAmount('1e6', 18), /Invalid token amount/i);
+  assert.equal(parseTokenAmount('0.000000000000000000', 18), 0n);
+});
+
+test('34. formatTokenDisplay() rejects negative, decimal-string, and unsafe quantities', () => {
+  assert.throws(() => formatTokenDisplay(-10n, 18), /negative/i);
+  assert.throws(() => formatTokenDisplay('12.5', 18), /Invalid quantity/i);
+  assert.throws(() => formatTokenDisplay(NaN, 18), /Invalid quantity/i);
+  assert.throws(() => formatTokenDisplay(1.5, 18), /Invalid quantity/i);
+  assert.equal(formatTokenDisplay('1000000000000000000', 18).exactDecimal, '1');
+});
+
+test('35. encodeInvoiceHash() rejects zero amounts and mismatched version fields', async () => {
+  const vault = await createDeterministicVault('zero-inv-vault', 'salt-1');
+  assert.throws(() =>
+    encodeInvoiceHash({
+      invoiceId: 'INV-ZERO-1',
+      merchantName: 'Zero',
+      payAddress: vault.payAddress,
+      tokenSymbol: 'USDT',
+      amount: '0',
+    }),
+  );
+  assert.throws(() =>
+    encodeInvoiceHash({
+      invoiceId: 'INV-ZERO-2',
+      merchantName: 'Zero',
+      payAddress: vault.payAddress,
+      tokenSymbol: 'USDT',
+      amount: '0.000000000000000000',
+    }),
+  );
+  assert.throws(
+    () =>
+      encodeInvoiceHash({
+        version: 'quietslip-invoice-v99',
+        invoiceId: 'INV-BADVER',
+        merchantName: 'Ver',
+        payAddress: vault.payAddress,
+        tokenSymbol: 'USDT',
+        amount: '10',
+      }),
+    /Unsupported invoice version/i,
+  );
+  assert.throws(() => encodeInvoiceHash(null), /must be an object/i);
+  assert.throws(() => encodeInvoiceHash([]), /must be an object/i);
+});
+
+test('36. decodeInvoiceHash() rejects invalid base64url, oversized payloads, invalid UTF-8, and non-object JSON', () => {
+  assert.throws(() => decodeInvoiceHash('#pay=!!!invalid!!!'), /invalid base64url/i);
+  assert.throws(() => decodeInvoiceHash('#pay=a'), /invalid base64url length/i);
+  assert.throws(() => decodeInvoiceHash(`#pay=${'A'.repeat(9000)}`), /maximum length/i);
+
+  const nonObj = Buffer.from(JSON.stringify(['not', 'an', 'object'])).toString('base64url');
+  assert.throws(() => decodeInvoiceHash(`#pay=${nonObj}`), /must be a JSON object/i);
+
+  const badUtf8 = Buffer.from([0xff, 0xfe, 0xfd]).toString('base64url');
+  assert.throws(() => decodeInvoiceHash(`#pay=${badUtf8}`));
+
+  const extraProto = Buffer.from(
+    '{"version":"quietslip-invoice-v1","invoiceId":"X","merchantName":"M","payAddress":"bad","tokenSymbol":"USDT","amount":"1","__proto__":{"polluted":true}}',
+  ).toString('base64url');
+  assert.throws(() => decodeInvoiceHash(`#pay=${extraProto}`));
+  assert.equal(({}).polluted, undefined);
+});
+
+test('37. escrowIntent computeAuditorViewKeyHash() enforces strict 32-byte non-zero hex inputs', () => {
+  const valid = `0x${'ab'.repeat(32)}`;
+  const zero = `0x${'00'.repeat(32)}`;
+  assert.throws(() => computeAuditorViewKeyHash(zero, valid), /zero bytes32/i);
+  assert.throws(() => computeAuditorViewKeyHash(valid, zero), /zero bytes32/i);
+  assert.throws(() => computeAuditorViewKeyHash('0x1234', valid), /32-byte hex/i);
+  assert.throws(() => computeAuditorViewKeyHash(valid, 'not-hex'), /32-byte hex/i);
+  assert.throws(() => computeAuditorViewKeyHash(null, valid), /32-byte hex/i);
+});
+
+test('38. escrowIntent computeFillLeaf() rejects zero address, zero/negative/overflow amounts, and invalid bytes32', () => {
+  const b32 = `0x${'11'.repeat(32)}`;
+  const zeroB32 = `0x${'00'.repeat(32)}`;
+  const goodAddr = '0x71C7656EC7ab88b098defB751B7401B5f6d8976F';
+  const zeroAddr = '0x0000000000000000000000000000000000000000';
+  const base = {
+    invoiceCommitment: b32,
+    labelRef: b32,
+    receiver: goodAddr,
+    fillAmount: 100n,
+    nullifier: b32,
+    resourceCommitment: b32,
+  };
+
+  assert.throws(() => computeFillLeaf({ ...base, receiver: zeroAddr }), /zero address/i);
+  assert.throws(() => computeFillLeaf({ ...base, receiver: '0xBAD' }), /valid EVM address/i);
+  assert.throws(() => computeFillLeaf({ ...base, fillAmount: 0n }), /1\.\.uint256\.max/i);
+  assert.throws(() => computeFillLeaf({ ...base, fillAmount: -5n }), /1\.\.uint256\.max/i);
+  assert.throws(() => computeFillLeaf({ ...base, fillAmount: 1n << 256n }), /1\.\.uint256\.max/i);
+  assert.throws(() => computeFillLeaf({ ...base, fillAmount: 1.5 }), /safe integer/i);
+  assert.throws(() => computeFillLeaf({ ...base, fillAmount: '12.5' }), /canonical integer/i);
+  assert.throws(() => computeFillLeaf({ ...base, nullifier: zeroB32 }), /zero bytes32/i);
+  assert.throws(() => computeFillLeaf({ ...base, resourceCommitment: '0xdead' }), /32-byte hex/i);
+  assert.throws(() => computeFillLeaf({ ...base, invoiceCommitment: zeroB32 }), /zero bytes32/i);
+  assert.throws(() => computeFillLeaf({ ...base, labelRef: zeroB32 }), /zero bytes32/i);
+});
+
+test('39. buildSortedMerkleTree() rejects NaN, float, negative, and malformed leaf inputs', () => {
+  const leafA = `0x${'aa'.repeat(32)}`;
+  const leafB = `0x${'bb'.repeat(32)}`;
+  assert.throws(() => buildSortedMerkleTree(['0x1234']), /32-byte hex/i);
+  assert.throws(() => buildSortedMerkleTree([null]), /32-byte hex/i);
+
+  const tree = buildSortedMerkleTree([leafA, leafB]);
+  assert.throws(() => tree.getProof(NaN), /out of range/i);
+  assert.throws(() => tree.getProof(0.5), /out of range/i);
+  assert.throws(() => tree.getProof(-1), /out of range/i);
+  assert.throws(() => tree.getProof(2), /out of range/i);
+  assert.throws(() => tree.getProof('0'), /out of range/i);
+  assert.deepEqual(tree.getProof(0), [leafB]);
+});
+
+test('40. buildSortedMerkleTree() handles 1-leaf tree with empty proof and 4-leaf balanced tree', () => {
+  const leaf0 = `0x${'01'.repeat(32)}`;
+  const single = buildSortedMerkleTree([leaf0]);
+  assert.equal(single.root, leaf0);
+  assert.deepEqual(single.getProof(0), []);
+
+  const four = buildSortedMerkleTree([0, 1, 2, 3].map((i) => `0x${String(i + 1).padStart(2, '0').repeat(32)}`));
+  for (let i = 0; i < 4; i++) {
+    assert.equal(four.getProof(i).length, 2);
+  }
+});
+
+test('41. createDeterministicVault() rejects oversized IKM/salt and restoreVaultFromJson() rejects malformed keypairs', async () => {
+  await assert.rejects(() => createDeterministicVault('a'.repeat(5000), 'salt-1'), /4096/);
+  await assert.rejects(() => createDeterministicVault('seed-ok', 's'.repeat(600)), /512/);
+
+  const good = await createDeterministicVault('schema-strict', 'salt-1');
+  const badOddHex = structuredClone(good.keyringJson);
+  badOddHex.authorityKeyPair.publicKey = '0xabc';
+  await assert.rejects(() => restoreVaultFromJson(badOddHex));
+
+  const missingField = structuredClone(good.keyringJson);
+  delete missingField.nullifierKeyPair.cnk;
+  await assert.rejects(() => restoreVaultFromJson(missingField));
+
+  const emptyPair = structuredClone(good.keyringJson);
+  emptyPair.encryptionKeyPair = {};
+  await assert.rejects(() => restoreVaultFromJson(emptyPair));
+});
+
+test('42. inspectPayAddress() rejects oversized strings and non-string inputs without stalling', () => {
+  assert.equal(inspectPayAddress('A'.repeat(2000)).valid, false);
+  assert.match(inspectPayAddress('A'.repeat(2000)).error, /maximum expected length/i);
+  assert.equal(inspectPayAddress(null).valid, false);
+  assert.equal(inspectPayAddress(12345).valid, false);
+  assert.equal(inspectPayAddress({}).valid, false);
+});
+
+test('43. planShieldedPayroll() rejects zero-address forwarders, zero WBNB unwrap receiver, and decimal-string quantity', async () => {
+  const vault = await createDeterministicVault('zero-addr-payroll', 'salt-1');
+  const zeroAddr = '0x0000000000000000000000000000000000000000';
+  const notes = createSampleInventoryNotes('WBNB');
+
+  await assert.rejects(
+    () =>
+      planShieldedPayroll({
+        inventoryNotes: notes,
+        recipients: [{ name: 'A', payAddress: vault.payAddress, amount: '1' }],
+        tokenSymbol: 'WBNB',
+        treasuryPayAddress: vault.payAddress,
+        forwarderAddress: zeroAddr,
+      }),
+    /zero address/i,
+  );
+  await assert.rejects(
+    () =>
+      planShieldedPayroll({
+        inventoryNotes: notes,
+        recipients: [{ name: 'A', payAddress: vault.payAddress, amount: '1' }],
+        tokenSymbol: 'WBNB',
+        treasuryPayAddress: vault.payAddress,
+        unwrapWbnbToEvmReceiver: zeroAddr,
+      }),
+    /zero address/i,
+  );
+  await assert.rejects(
+    () =>
+      planShieldedPayroll({
+        inventoryNotes: notes,
+        recipients: [{ name: 'A', payAddress: vault.payAddress, amount: '1' }],
+        tokenSymbol: 'WBNB',
+        treasuryPayAddress: vault.payAddress,
+        unwrapWbnbToEvmReceiver: '0x71C7656EC7ab88b098defB751B7401B5f6d8976F',
+        genericCallForwarderAddress: '0xBAD',
+      }),
+    /Invalid GenericCallForwarder/i,
+  );
+  await assert.rejects(
+    () =>
+      planShieldedPayroll({
+        inventoryNotes: [{ id: 'n1', quantity: '12.5' }],
+        recipients: [{ name: 'A', payAddress: vault.payAddress, amount: '1' }],
+        tokenSymbol: 'WBNB',
+        treasuryPayAddress: vault.payAddress,
+      }),
+    /invalid base-unit quantity/i,
+  );
+});
+
+test('44. planShieldedPayroll() rejects null note/recipient entries and unknown token symbols', async () => {
+  const vault = await createDeterministicVault('null-entry', 'salt-1');
+  const notes = createSampleInventoryNotes('USDT');
+
+  await assert.rejects(
+    () =>
+      planShieldedPayroll({
+        inventoryNotes: [null],
+        recipients: [{ name: 'A', payAddress: vault.payAddress, amount: '1' }],
+        tokenSymbol: 'USDT',
+        treasuryPayAddress: vault.payAddress,
+      }),
+    /must be an object/i,
+  );
+  await assert.rejects(
+    () =>
+      planShieldedPayroll({
+        inventoryNotes: notes,
+        recipients: [null],
+        tokenSymbol: 'USDT',
+        treasuryPayAddress: vault.payAddress,
+      }),
+    /must be an object/i,
+  );
+  await assert.rejects(
+    () =>
+      planShieldedPayroll({
+        inventoryNotes: notes,
+        recipients: [{ name: 'A', payAddress: vault.payAddress, amount: '1' }],
+        tokenSymbol: 'FAKE',
+        treasuryPayAddress: vault.payAddress,
+      }),
+  );
+});
+
+test('45. planShieldedPayroll() rejects invalid treasuryPayAddress when change output is required', async () => {
+  const recipient = await createDeterministicVault('rec-change-err', 'salt-1');
+  await assert.rejects(
+    () =>
+      planShieldedPayroll({
+        inventoryNotes: [{ id: 'big', quantity: parseTokenAmount('100', 18) }],
+        recipients: [{ name: 'A', payAddress: recipient.payAddress, amount: '10' }],
+        tokenSymbol: 'USDC',
+        treasuryPayAddress: 'not-valid',
+      }),
+    /valid treasuryPayAddress/i,
+  );
+});
+
+test('46. createEncryptedAuditReceipt() validates payrollPlan shape and treasury PayAddress', async () => {
+  const vault = await createDeterministicVault('audit-validate', 'salt-1');
+  await assert.rejects(
+    () =>
+      createEncryptedAuditReceipt({
+        storageKey: vault.keyring.storageKey,
+        payrollPlan: null,
+        invoiceId: 'INV-1',
+        issuerName: 'Test',
+      }),
+    /valid planned payroll object/i,
+  );
+  const preset = await loadPayrollPreset('otc');
+  const plan = await planShieldedPayroll({
+    inventoryNotes: preset.inventoryNotes,
+    recipients: preset.recipients,
+    tokenSymbol: preset.tokenSymbol,
+    treasuryPayAddress: preset.treasuryPayAddress,
+  });
+  await assert.rejects(
+    () =>
+      createEncryptedAuditReceipt({
+        storageKey: vault.keyring.storageKey,
+        payrollPlan: plan,
+        invoiceId: 'INV-1',
+        issuerName: 'Test',
+        treasuryPayAddress: 'not-a-pay-address',
+      }),
+    /valid 135-byte AnomaPay PayAddress/i,
+  );
+});
+
+test('47. decryptAuditReceipt() rejects odd-length hex, oversized ciphertext, and tampered schema/digest', async () => {
+  const vault = await createDeterministicVault('audit-strict', 'salt-1');
+  await assert.rejects(
+    () => decryptAuditReceipt(vault.keyring.storageKey, 'QSLIP-v1:0xabc'),
+    /even-length/i,
+  );
+  await assert.rejects(
+    () => decryptAuditReceipt(vault.keyring.storageKey, `QSLIP-v1:0x${'aa'.repeat(600000)}`),
+    /maximum allowed size/i,
+  );
+
+  // Valid AES-GCM ciphertext produced with same key, but wrong schema inside JSON
+  const { encryptJson } = await import('@anomaorg/anoma-app-sdk');
+  const badSchemaHex = await encryptJson(vault.keyring.storageKey, {
+    schema: 'other-v9',
+    commitmentDigest: 'a'.repeat(64),
+  });
+  await assert.rejects(
+    () => decryptAuditReceipt(vault.keyring.storageKey, `QSLIP-v1:${badSchemaHex}`),
+    /schema verification failed/i,
+  );
+
+  const badDigestHex = await encryptJson(vault.keyring.storageKey, {
+    schema: 'quietslip-audit-v1',
+    invoiceId: 'INV-TAMPER',
+    commitmentDigest: '0'.repeat(64),
+  });
+  await assert.rejects(
+    () => decryptAuditReceipt(vault.keyring.storageKey, `QSLIP-v1:${badDigestHex}`),
+    /digest verification failed/i,
+  );
+});
+
+test('48. openConfidentialMemo() rejects odd-length and non-hex inputs cleanly', async () => {
+  const vault = await createDeterministicVault('memo-strict', 'salt-1');
+  await assert.rejects(() => openConfidentialMemo(vault.keyring.storageKey, '0xabc'), /even-length/i);
+  await assert.rejects(() => openConfidentialMemo(vault.keyring.storageKey, 'not-hex'), /even-length/i);
+  await assert.rejects(() => openConfidentialMemo(vault.keyring.storageKey, null), /even-length/i);
+});
+
+test('49. loadPayrollPreset() rejects unknown and prototype-property preset keys', async () => {
+  await assert.rejects(() => loadPayrollPreset('nonexistent'), /Unknown payroll preset/i);
+  await assert.rejects(() => loadPayrollPreset('__proto__'), /Unknown payroll preset/i);
+  await assert.rejects(() => loadPayrollPreset('toString'), /Unknown payroll preset/i);
+  await assert.rejects(() => loadPayrollPreset('constructor'), /Unknown payroll preset/i);
+});
+
+test('50. renderQrSvg() blocks SVG attribute injection on colors, invalid sizePx, empty text, and >858B payloads', () => {
+  assert.throws(() => renderQrSvg(''), /non-empty string/i);
+  assert.throws(() => renderQrSvg('hello', { darkColor: '#000" onload="alert(1)' }), /valid hex color/i);
+  assert.throws(() => renderQrSvg('hello', { lightColor: 'javascript:alert(1)' }), /valid hex color/i);
+  assert.throws(() => renderQrSvg('hello', { sizePx: 10 }), /between 32 and 2048/i);
+  assert.throws(() => renderQrSvg('hello', { sizePx: 192.5 }), /between 32 and 2048/i);
+  assert.throws(() => renderQrSvg('hello', { sizePx: 99999 }), /between 32 and 2048/i);
+  assert.throws(() => renderQrSvg('X'.repeat(900)), /too long/i);
+});
+
+test('51. nodeWasmShim refuses to read non-WASM file:// URLs', async () => {
+  await assert.rejects(
+    () => fetch('file:///etc/hosts'),
+    /Refusing to read non-WASM file URL/i,
+  );
+});
+
+test('52. simulatePrivacyScenario() rejects unknown scenario keys', () => {
+  assert.throws(() => simulatePrivacyScenario('invalid-scenario'));
+  assert.throws(() => simulatePrivacyScenario('__proto__'));
+});
+
+test('53. CLI rejects unknown commands, missing flag values, bad --key, bad --preset, and empty --seed', async () => {
+  const cliPath = path.join(ROOT_DIR, 'cli', 'quietslip.mjs');
+
+  await assert.rejects(
+    () => execFileAsync('node', [cliPath, 'does-not-exist']),
+    (err) => err.code === 1 && /Unknown command/i.test(err.stderr),
+  );
+  await assert.rejects(
+    () => execFileAsync('node', [cliPath, 'keygen', '--seed', '--json']),
+    (err) => err.code === 1 && /requires a non-empty value/i.test(err.stderr),
+  );
+  await assert.rejects(
+    () => execFileAsync('node', [cliPath, 'keygen', '--seed=']),
+    (err) => err.code === 1 && /requires a non-empty value/i.test(err.stderr),
+  );
+  await assert.rejects(
+    () => execFileAsync('node', [cliPath, 'payroll', '--preset', 'toString']),
+    (err) => err.code === 1 && /Unknown payroll preset/i.test(err.stderr),
+  );
+  await assert.rejects(
+    () =>
+      execFileAsync('node', [
+        cliPath,
+        'receipt-decrypt',
+        '--slip',
+        'QSLIP-v1:0xdeadbeef',
+        '--key',
+        '0x1234',
+      ]),
+    (err) => err.code === 1 && /32-byte/i.test(err.stderr),
+  );
+});
+
+test('54. CLI decode exits 1 cleanly on corrupted PayAddress and payroll handles creator WBNB unwrap', async () => {
+  const cliPath = path.join(ROOT_DIR, 'cli', 'quietslip.mjs');
+
+  await assert.rejects(
+    () => execFileAsync('node', [cliPath, 'decode', 'corrupted-address', '--json']),
+    (err) => err.code === 1 && JSON.parse(err.stdout).valid === false,
+  );
+
+  const { stdout } = await execFileAsync('node', [cliPath, 'payroll', '--preset', 'creator', '--json']);
+  const payroll = JSON.parse(stdout);
+  assert.equal(payroll.conservationValid, true);
+  assert.equal(payroll.changeAmount, '0');
+  assert.equal(payroll.unwrapCallBundle.calls.length, 2);
+  assert.equal(payroll.decodedInvoiceCheck, true);
+});

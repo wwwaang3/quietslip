@@ -12,8 +12,13 @@ export function installNodeWasmFetchShim() {
   if (shimmed) return;
   const originalFetch = globalThis.fetch;
   globalThis.fetch = async (input, init) => {
-    const url = input instanceof URL ? input : new URL(String(input), 'http://localhost');
+    const raw =
+      input instanceof URL ? input : input instanceof Request ? input.url : String(input);
+    const url = raw instanceof URL ? raw : new URL(raw, 'http://localhost');
     if (url.protocol === 'file:') {
+      if (!url.pathname.toLowerCase().endsWith('.wasm')) {
+        throw new Error(`Refusing to read non-WASM file URL in fetch shim: ${url.pathname}`);
+      }
       const wasmBytes = await readFile(fileURLToPath(url));
       return new Response(wasmBytes, {
         status: 200,

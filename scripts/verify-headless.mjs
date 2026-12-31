@@ -7,6 +7,9 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DOCS_DIR = path.join(ROOT_DIR, 'docs');
+const SNAPSHOT = JSON.parse(await readFile(path.join(ROOT_DIR, 'telemetry', 'bsc-rpc-snapshot.json'), 'utf8'));
+const EXPECTED_MAINNET_BLOCK = Number(SNAPSHOT.networks.mainnet.blockNumber).toLocaleString('en-US');
+const EXPECTED_TESTNET_BLOCK = Number(SNAPSHOT.networks.testnet.blockNumber).toLocaleString('en-US');
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const SHOT_OUT = process.argv[2] || '';
 
@@ -65,6 +68,7 @@ class CdpClient {
     this.pending = new Map();
     this.consoleErrors = [];
     this.exceptions = [];
+    this.httpErrors = [];
     this.ready = new Promise((resolve, reject) => {
       this.ws.addEventListener('open', resolve);
       this.ws.addEventListener('error', reject);
@@ -84,6 +88,11 @@ class CdpClient {
         );
       } else if (msg.method === 'Log.entryAdded' && msg.params?.entry?.level === 'error') {
         this.consoleErrors.push(msg.params.entry.text);
+      } else if (msg.method === 'Network.responseReceived' && msg.params?.response?.status >= 400) {
+        this.httpErrors.push({
+          url: msg.params.response.url,
+          status: msg.params.response.status,
+        });
       }
     });
   }
@@ -124,11 +133,12 @@ try {
   const page = targets.find((t) => t.type === 'page') || targets[0];
   client = new CdpClient(page.webSocketDebuggerUrl);
   await client.send('Page.enable');
+  await client.send('Network.enable');
   await client.send('Runtime.enable');
   await client.send('Log.enable');
   await client.send('Emulation.setDeviceMetricsOverride', {
     width: 1280,
-    height: 720,
+    height: 800,
     deviceScaleFactor: 1,
     mobile: false,
   });
@@ -149,49 +159,72 @@ try {
   }
   if (!ready) throw new Error('ARM WASM pill did not render in headless Chrome');
 
+  const viewports = [
+    { width: 1280, height: 800, label: '1280x800' },
+    { width: 1440, height: 900, label: '1440x900' },
+  ];
   const tabs = ['vault', 'payroll', 'simulator', 'inspector'];
   const report = {};
-  for (const tab of tabs) {
-    await client.send('Runtime.evaluate', {
-      expression: `document.querySelector('[data-tab="${tab}"]')?.click();`,
+  for (const vp of viewports) {
+    await client.send('Emulation.setDeviceMetricsOverride', {
+      width: vp.width,
+      height: vp.height,
+      deviceScaleFactor: 1,
+      mobile: false,
     });
-    await new Promise((r) => setTimeout(r, 350));
-    const check = await client.send('Runtime.evaluate', {
-      expression: `({
-        scrollWidth: document.documentElement.scrollWidth,
-        innerWidth: window.innerWidth,
-        scrollHeight: document.documentElement.scrollHeight,
-        hasOverflow: document.documentElement.scrollWidth > window.innerWidth,
-        heading: document.querySelector('h2')?.innerText || '',
-        bodyHasContract: document.body.innerText.includes('QuietSlipIntentEscrow.sol'),
-        bodyHasBscBlock: document.body.innerText.includes('142,551,930')
-      })`,
-      returnByValue: true,
-    });
-    report[tab] = check.result.value;
-    if (SHOT_OUT && tab === 'inspector') {
-      await client.send('Runtime.evaluate', { expression: 'window.scrollTo(0, document.body.scrollHeight);' });
-      await new Promise((r) => setTimeout(r, 200));
-      const shot = await client.send('Page.captureScreenshot', { format: 'jpeg', quality: 90 });
-      await writeFile(SHOT_OUT, Buffer.from(shot.data, 'base64'));
+    report[vp.label] = {};
+    for (const tab of tabs) {
+      await client.send('Runtime.evaluate', {
+        expression: `document.querySelector('[data-tab="${tab}"]')?.click();`,
+      });
+      await new Promise((r) => setTimeout(r, 250));
+      const check = await client.send('Runtime.evaluate', {
+        expression: `({
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+          overflowPx: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
+          scrollHeight: document.documentElement.scrollHeight,
+          hasOverflow: document.documentElement.scrollWidth > window.innerWidth,
+          heading: document.querySelector('h2')?.innerText || '',
+          bodyHasContract: document.body.innerText.includes('QuietSlipIntentEscrow.sol'),
+          bodyHasMainnetBlock: document.body.innerText.includes(${JSON.stringify(EXPECTED_MAINNET_BLOCK)}),
+          bodyHasTestnetBlock: document.body.innerText.includes(${JSON.stringify(EXPECTED_TESTNET_BLOCK)}),
+          bodyHasTestCounts: document.body.innerText.includes('33/33') && document.body.innerText.includes('54/54')
+        })`,
+        returnByValue: true,
+      });
+      report[vp.label][tab] = check.result.value;
+      if (SHOT_OUT && vp.label === '1280x800' && tab === 'inspector') {
+        await client.send('Runtime.evaluate', { expression: 'window.scrollTo(0, document.body.scrollHeight);' });
+        await new Promise((r) => setTimeout(r, 200));
+        const shot = await client.send('Page.captureScreenshot', { format: 'jpeg', quality: 90 });
+        await writeFile(SHOT_OUT, Buffer.from(shot.data, 'base64'));
+      }
     }
   }
 
+  const allTabChecks = viewports.flatMap((vp) => Object.values(report[vp.label]));
   const out = {
     url: `http://127.0.0.1:${port}/`,
-    viewport: '1280x720',
+    viewports: viewports.map((v) => v.label),
+    expectedMainnetBlock: EXPECTED_MAINNET_BLOCK,
+    expectedTestnetBlock: EXPECTED_TESTNET_BLOCK,
     wasmInitialized: ready,
     consoleErrors: client.consoleErrors,
     exceptions: client.exceptions,
-    tabs: report,
+    httpErrors: client.httpErrors,
+    results: report,
   };
   console.log(JSON.stringify(out, null, 2));
   if (
     client.consoleErrors.length > 0 ||
     client.exceptions.length > 0 ||
-    Object.values(report).some((t) => t.hasOverflow) ||
-    !report.inspector.bodyHasContract ||
-    !report.inspector.bodyHasBscBlock
+    client.httpErrors.length > 0 ||
+    allTabChecks.some((t) => t.hasOverflow) ||
+    !report['1280x800'].inspector.bodyHasContract ||
+    !report['1280x800'].inspector.bodyHasMainnetBlock ||
+    !report['1280x800'].inspector.bodyHasTestnetBlock ||
+    !report['1280x800'].inspector.bodyHasTestCounts
   ) {
     process.exitCode = 1;
   }
