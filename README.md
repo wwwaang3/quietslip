@@ -2,7 +2,52 @@
 
 **Built for the `$10,000 USD AnomaPay — Onchain Privacy Made Easy` track at the BNB Privacy Hackathon.**
 
+[![Live Demo](https://img.shields.io/badge/Live%20Studio-GitHub%20Pages-0F766E?style=flat-square)](https://wwwaang3.github.io/quietslip/)
+[![Demo Video](https://img.shields.io/badge/Demo%20Video-74s%20MP4-D93829?style=flat-square)](https://wwwaang3.github.io/quietslip/media/quietslip_demo.mp4)
+[![JS/WASM Tests](https://img.shields.io/badge/JS%2FWASM%20Tests-54%2F54-0F766E?style=flat-square)](#quickstart)
+[![Hardhat 3 Tests](https://img.shields.io/badge/Hardhat%203%20Escrow-33%2F33-111827?style=flat-square)](#quickstart)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](./LICENSE)
+
+- **Live Demo (GitHub Pages):** https://wwwaang3.github.io/quietslip/
+- **Narrated Demo Video (`1280×720` H.264 + AAC, 74s):** https://wwwaang3.github.io/quietslip/media/quietslip_demo.mp4 ([`media/quietslip_demo.mp4`](./media/quietslip_demo.mp4))
+- **Repository:** https://github.com/wwwaang3/quietslip
+
 QuietSlip lets BNB Smart Chain (`chainId: 56`) DAOs, merchants, and grant collectives issue shareable `#pay=` shielded invoices, plan multi-recipient BEP-20 (`USDT`, `USDC`, `WBNB`) payroll splits using AnomaPay's Rust-WASM UTXO engine, and seal AES-GCM encrypted `QSLIP-v1` selective-disclosure audit receipts for accountants—without exposing salaries, treasury balances, or supplier graphs on public BscScan.
+
+---
+
+## Privacy Made Easy — 3-Step User Journey
+
+| Step 1 · Create PayAddress | Step 2 · Share `#pay=` & Split UTXOs | Step 3 · Seal Selective-Disclosure Slip |
+| --- | --- | --- |
+| Boot `@anomaorg/arm-bindings@2.0.0` Rust-WASM locally and derive a **135-byte CRC32 Base58 PayAddress** (`33B Auth + 33B Disc + 33B Enc + 32B Nullifier Cmt + 4B CRC32`) with an ISO 18004 QR code. | Send a serverless **`#pay=` invoice link** (click **`Try #pay=`** in the live header) and plan multi-recipient `USDT` / `USDC` / `WBNB` payrolls via `selectUTXOs()` with exact `BigInt` conservation. | Encrypt itemized payroll metadata into a **`QSLIP-v1` AES-256-GCM receipt** bound by SHA-256 digest and optional maker-sealed `anchorReceiptDigest()` on `QuietSlipIntentEscrow.sol`. |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U["DAO / Merchant Browser<br/>or Node >= 22 CLI"] -->|"1. Passkey IKM / CSPRNG<br/>(5-Domain PRF)"| V["AnomaPay Keyring &<br/>135B PayAddress Codec"]
+    V -->|"2. Base58 + CRC32<br/>+ ISO 18004 QR"| P["Shareable #pay= Invoice<br/>(No Backend Needed)"]
+    P -->|"3. selectUTXOs() +<br/>BigInt conservation"| A["ARM Rust-WASM Engine<br/>(@anomaorg/arm-bindings)"]
+    A -->|"4. LabelRef, ValueRef,<br/>Resource.commitment()"| E["QuietSlipIntentEscrow.sol<br/>(EIP-712 + Nullifiers + Merkle)"]
+    A -->|"5. encryptJson / decryptJson<br/>(256-bit storageKey)"| Q["QSLIP-v1 AES-GCM<br/>Selective-Disclosure Receipt"]
+    Q -.->|"Authorized viewing key<br/>+ SHA-256 binding"| AU["Accountant / Auditor"]
+    E -.->|"Zero plaintext memos/names;<br/>local Hardhat 3 (33/33)"| BSC["BNB Smart Chain (56/97)<br/>Read-Only RPC Telemetry"]
+```
+
+---
+
+## Screenshots
+
+| 1. 135-Byte PayAddress & PRF Vault | 2. Shielded Invoice & UTXO Payroll |
+| --- | --- |
+| ![PayAddress and Vault](./media/01-vault-payaddress.jpg) | ![Invoice and Payroll](./media/02-invoice-payroll.jpg) |
+
+| 3. BscScan Leakage Simulator | 4. ARM WASM, Escrow & BSC RPC Inspector |
+| --- | --- |
+| ![BscScan Leakage Simulator](./media/03-bscscan-simulator.jpg) | ![ARM WASM and CLI Inspector](./media/04-arm-wasm-cli.jpg) |
 
 ---
 

@@ -341,7 +341,9 @@ function renderHeader() {
       <div class="telemetry-strip">
         ${notice}
         ${statusPill}
-        <span class="pill">@anomaorg/anoma-app-sdk@2.0.1</span>
+        <button type="button" class="pill pill-action" data-action="try-sample-pay" title="Load a live shareable #pay= invoice URI">Try #pay=</button>
+        <a class="pill pill-link" href="./media/quietslip_demo.mp4" target="_blank" rel="noopener noreferrer">Demo Video &#8599;</a>
+        <a class="pill pill-link" href="https://github.com/wwwaang3/quietslip" target="_blank" rel="noopener noreferrer">GitHub &#8599;</a>
       </div>
     </header>
     <div class="disclosure-banner">
@@ -1289,8 +1291,34 @@ appRoot.addEventListener('click', async (event) => {
     case 'dismiss-import':
       state.importedInvoice = null;
       state.importedInvoiceError = null;
+      if (window.location.hash.startsWith('#pay=') && window.history?.replaceState) {
+        window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+      }
       render();
       break;
+    case 'try-sample-pay': {
+      try {
+        if (!state.vault?.payAddress) break;
+        const sampleHash = encodeInvoiceHash({
+          invoiceId: 'INV-2026-DEMO',
+          merchantName: 'QuietSlip Atelier',
+          payAddress: state.vault.payAddress,
+          tokenSymbol: 'USDT',
+          amount: '1250.00',
+          memo: 'Sample AnomaPay shielded #pay= invoice on BNB Chain',
+        });
+        if (window.history?.replaceState) {
+          window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${sampleHash}`);
+        }
+        state.importedInvoice = decodeInvoiceHash(sampleHash);
+        state.importedInvoiceError = null;
+      } catch (err) {
+        state.importedInvoice = null;
+        state.importedInvoiceError = err instanceof Error ? err.message : String(err);
+      }
+      render();
+      break;
+    }
     case 'load-imported-invoice':
       if (state.importedInvoice) {
         const inv = state.importedInvoice;

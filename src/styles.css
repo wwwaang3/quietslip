@@ -160,6 +160,32 @@ body {
   background: currentColor;
 }
 
+.pill-link {
+  text-decoration: none;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.pill-link:hover {
+  border-color: var(--ink-primary);
+  color: var(--ink-primary);
+  background: var(--bg-inset);
+}
+
+.pill-action {
+  cursor: pointer;
+  font-family: inherit;
+  border-color: var(--anoma-crimson-border);
+  background: var(--anoma-crimson-soft);
+  color: var(--anoma-crimson);
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.pill-action:hover {
+  border-color: var(--anoma-crimson);
+  background: #fee2e2;
+}
+
 /* Disclosure Banner */
 .disclosure-banner {
   margin-top: 8px;
